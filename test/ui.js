@@ -2,7 +2,7 @@ const {chromium,devices}=require('playwright'),http=require('http'),fs=require('
 const T={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png'};
 const srv=http.createServer((q,r)=>{const f=path.join(W,q.url.split('?')[0]==='/'?'index.html':q.url.split('?')[0]);fs.readFile(f,(e,b)=>{r.writeHead(e?404:200,{'content-type':T[path.extname(f)]||'application/octet-stream'});r.end(b);});}).listen(0);
 (async()=>{const b=await chromium.launch(),c=await b.newContext({...devices['iPhone 13'],deviceScaleFactor:1,timezoneId:'Europe/Berlin',locale:'de-DE'}),p=await c.newPage();const err=[];p.on('pageerror',e=>err.push(e.message));p.on('console',m=>m.type()==='error'&&err.push(m.text()));
- await p.route('**/fonts.g*/**',r=>r.abort());
+ await p.route('**/fonts.g*/**',r=>r.abort());await p.route('**/rentals**',r=>r.fulfill({status:200,contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:'{"vehicles":[],"stations":[],"zones":[]}'}));
  // Live-Dienst nachgestellt: S3 +5 min, eine Fahrt fällt aus, eine ohne Daten
  let calls=0;await p.route('**/*transport.rest/**',r=>{calls++;const u=new URL(r.request().url());r.fulfill({status:200,contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({departures:LIVE(u)})});});
  const LIVE=u=>{const w=new Date(u.searchParams.get('when')),o=[],id=u.pathname.split('/')[2];if(id!=='900180001')return o;for(let i=0;i<60;i++){const t=new Date(Math.ceil(w/6e4)*6e4+i*6e4),m=t.getMinutes();if(m%10===0)o.push({line:{name:'S3'},direction:'S Spandau',plannedWhen:t.toISOString(),when:m===20?null:m===30?null:new Date(+t+3e5).toISOString(),cancelled:m===20,plannedPlatform:'1',remarks:m===30?[{type:'warning',summary:'Test: Signalstörung'}]:[]});}return o;};
@@ -17,6 +17,6 @@ const srv=http.createServer((q,r)=>{const f=path.join(W,q.url.split('?')[0]==='/
  await p.click('#go');await p.waitForTimeout(800);await p.screenshot({path:O+'/g0.png'});console.log('G0',(await p.innerText('.hero')).replace(/\n/g,' '));
  await p.evaluate(()=>window.__skip=25*60);await p.waitForTimeout(6500);await p.click('[data-st="0"]').catch(()=>{});await p.waitForTimeout(100);
  for(let i=0;i<6&&!(await p.$('.ex'));i++){await p.waitForTimeout(5000);}console.log('G1',(await p.innerText('.hero')).replace(/\n/g,' '),'exits',(await p.$$('.ex')).length);await p.screenshot({path:O+'/g1.png'});
- const ex=await p.$$('.ex');if(ex.length>1){await ex[1].click();await p.waitForTimeout(2500);console.log('nach Wechsel',(await p.innerText('.hero')).replace(/\n/g,' '));}
+ await p.evaluate(()=>{const d=document.getElementById('dAll');if(d)d.open=true;});await p.screenshot({path:O+'/g1b.png'});const ex=await p.$$('.ex');if(ex.length>1){await ex[1].click();await p.waitForTimeout(2500);console.log('nach Wechsel',(await p.innerText('.hero')).replace(/\n/g,' '));}
  await p.click('#guide .back');await p.click('#detail .back');await p.click('#btnSet');await p.waitForTimeout(300);await p.screenshot({path:O+'/set.png'});console.log('overflow set',await p.evaluate(()=>{const s=document.getElementById('settings');return s.scrollWidth-s.clientWidth}));
  console.log('Fehler',err.filter(e=>!/ERR_FAILED/.test(e)));await b.close();srv.close();})().catch(e=>{console.error(e);process.exit(1)});

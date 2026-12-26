@@ -7,3 +7,7 @@
 - `test/` – `node test/try.js`, `node test/guide.js`, `node test/sprint.js`, `node test/ui.js <bilderordner>`
 
 Live-Daten: `v6.vbb.transport.rest`, bei Verzögerung zusätzlich `v6.bvg.transport.rest`, zuletzt Transitous (nur echte Live-Einträge). Fahrplan: VBB (CC BY 4.0). Straßen/Adressen: © OpenStreetMap-Mitwirkende, Overture Maps.
+
+Freie Fahrzeuge und Geschäftsgebiete von Dott und Nextbike kommen live über Transitous (`/api/v1/rentals`). Für Lime, Bolt, Miles und Emmy gibt es in Berlin keine offene Quelle, dort gelten Ortsteil-Listen aus den Einstellungen.
+
+Tests: `test/fahrt.js` simuliert eine Fahrt mit GPS, Tunnel, Verspätung und verpasstem Ausstieg, `test/gebiet.js` prüft Geschäftsgebiete, `test/ausfall.js` ausgefallene Live-Dienste, `test/fahrzeuge.js` echte Fahrzeugdaten.

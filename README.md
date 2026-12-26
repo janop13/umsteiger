@@ -6,4 +6,4 @@
 - `build/` – erzeugt die Daten. Python mit `numpy scipy pyarrow`. `sh build/build.sh <gtfs-ordner> <arbeitsordner>`
 - `test/` – `node test/try.js`, `node test/guide.js`, `node test/sprint.js`, `node test/ui.js <bilderordner>`
 
-Live-Daten kommen von `v6.vbb.transport.rest`. Fahrplan: VBB (CC BY 4.0). Straßen/Adressen: © OpenStreetMap-Mitwirkende, Overture Maps.
+Live-Daten: `v6.vbb.transport.rest`, bei Verzögerung zusätzlich `v6.bvg.transport.rest`, zuletzt Transitous (nur echte Live-Einträge). Fahrplan: VBB (CC BY 4.0). Straßen/Adressen: © OpenStreetMap-Mitwirkende, Overture Maps.

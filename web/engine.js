@@ -273,12 +273,13 @@ function build(T,o,c,tier,A,E,legs,onb){
         const lv=stay||x.to===l.from?0:slack>=nn+o.buffer?0:slack>=nn?1:slack>=rn?2:3; risk=Math.max(risk,lv);
         out.push({t:'change',dep:arr,arr:dep,slack,walk:Math.round(nn),run:Math.round(rn),lv,stay,at:nm(x.to),to:nm(l.from),same:N.sst[x.to]===N.sst[l.from],key:pairKey(x.to,l.from),pa:N.plat[x.to],pb:N.plat[l.from],fs:x.to,ts:l.from,bdep:dep}); } }
     const pts=[]; for (let k=l.b;k<=l.a;k++) pts.push(N.sx[L.stops[k]],N.sy[L.stops[k]]);
-    out.push({t:'pt',line:ln[0],kind:ln[1],head:N.heads[N.ph[L.p]],dep:r[2*l.b+1],arr:r[2*l.a],from:nm(l.from),to:nm(l.to),plat:N.plat[l.from],n:l.a-l.b,stops:Array.from({length:l.a-l.b+1},(_,k)=>[nm(L.stops[l.b+k]),r[2*(l.b+k)+(k<l.a-l.b?1:0)]]),pts,uid:L.ids[l.tr],sid:N.stationIds[N.sst[l.from]],pos:l.b});
+    out.push({t:'pt',line:ln[0],kind:ln[1],head:N.heads[N.ph[L.p]],dep:r[2*l.b+1],arr:r[2*l.a],from:nm(l.from),to:nm(l.to),plat:N.plat[l.from],n:l.a-l.b,stops:Array.from({length:l.a-l.b+1},(_,k)=>[nm(L.stops[l.b+k]),r[2*(l.b+k)+(k<l.a-l.b?1:0)]]),pts,uid:L.ids[l.tr],sid:N.stationIds[N.sst[l.from]],dhs:dhs(l.from),pos:l.b});
   });
   if (risk===99) return null;
   const arrL=out[out.length-1].arr, e=rideLeg(o,re.mode,re,re.via[la],arrL); if (!e||re.sec[la]>=INF) return null; e.arr=arrL+re.sec[la]; e.from=nm(la); out.push(e);
   const j=finish(o,out,legs.map(l=>T.lanes[l.li].ids[l.tr]+'.'+l.b+'.'+l.a).join('_')+'|'+ra.mode+re.mode+(onb||'')); j.cfg=c; j.risk=risk; j.pen+=[0,3,10,16][risk]; j.score=j.pen+j.arr/60; return j;
 }
+const dhs=s=>'de:'+N.dhid[s].split(':').slice(0,2).join(':');
 const nm=s=>N.stations[N.sst[s]];
 const TICKET={R:1,S:1,U:1,T:1,B:1,F:1};
 function finish(o,legs,id){
@@ -329,10 +330,10 @@ function guide(req){
       const res=raptor(T,{seeds,need,egress:(x,t)=>pick(x,t).v,maxK:4,bound:best?best.score+1:INF});
       for (const x of res){ const g=legsOf(T,res,x), f=g[0], FL=T.lanes[f.li]; if (FL.ids[f.tr]===req.uid) continue;
         const w=walkBetween(s,f.from), dep=FL.rows[f.tr][2*f.b+1], slack=dep-a, nn=w.n/o.walkScale, lv=s===f.from?0:slack>=nn+o.buffer?0:slack>=nn?1:slack>=w.r*o.run?2:3, e=pick(x.s,x.arr), at=T.lanes[g[g.length-1].li].rows[g[g.length-1].tr][2*g[g.length-1].a];
-        consider(at+pick(x.s,at).sec, x.arr+x.k*o.g.change*60+[0,120,o.sprintMin*60,o.sprintMin*60+240][lv], {line:N.lines[N.pl[FL.p]][0],kind:FL.kind,dep,slack,walk:Math.round(nn),run:Math.round(w.r*o.run),plat:N.plat[f.from],at:nm(f.from),head:N.heads[N.ph[FL.p]],uid:FL.ids[f.tr],pos:f.b,sid:N.stationIds[N.sst[f.from]]}, e.R.mode, lv,
+        consider(at+pick(x.s,at).sec, x.arr+x.k*o.g.change*60+[0,120,o.sprintMin*60,o.sprintMin*60+240][lv], {line:N.lines[N.pl[FL.p]][0],kind:FL.kind,dep,slack,walk:Math.round(nn),run:Math.round(w.r*o.run),plat:N.plat[f.from],at:nm(f.from),head:N.heads[N.ph[FL.p]],uid:FL.ids[f.tr],pos:f.b,sid:N.stationIds[N.sst[f.from]],dhs:dhs(f.from)}, e.R.mode, lv,
           g.map(y=>{const Y=T.lanes[y.li];return {line:N.lines[N.pl[Y.p]][0],kind:Y.kind,from:nm(y.from),to:nm(y.to),dep:Y.rows[y.tr][2*y.b+1],arr:Y.rows[y.tr][2*y.a]};})); }
     }
-    if (best){ goal=Math.min(goal,best.score); exits.push({k,stop:nm(s),sid:N.stationIds[N.sst[s]],at:a,x:N.sx[s],y:N.sy[s],...best}); }
+    if (best){ goal=Math.min(goal,best.score); exits.push({k,stop:nm(s),sid:N.stationIds[N.sst[s]],dhs:dhs(s),at:a,x:N.sx[s],y:N.sy[s],...best}); }
   }
   let b=null; for (const e of exits) if (!b||e.score<b.score-60) b=e;
   const next=[]; for (let k=0;k<L.n;k++) next.push([nm(L.stops[k]),row[2*k],N.sx[L.stops[k]],N.sy[L.stops[k]]]);
@@ -364,7 +365,7 @@ function applyLive(date, stations, prev){
     }
     stat.deps+=S.deps.length; stat.hit+=done.size;
     // Auffälligkeiten: fehlt in der Live-Liste / hat als einzige keine Live-Daten
-    for (const p of plan){ const k=liveKinds[p.kind]; if (p.i&&p.i.s==='nodata') p.i.odd=!!k&&k[0]>=3&&k[1]/k[0]>=.5; else if (p.own&&!taken.has(p)&&!info.has(p.uid)&&k&&k[0]>=2&&!T.approx&&p.d>S.from+120&&p.d<S.to-240) info.set(p.uid,{s:'missing',odd:true,line:p.line,plan:p.d,at:S.id,rem:[]}); }
+    if (!S.partial) for (const p of plan){ const k=liveKinds[p.kind]; if (p.i&&p.i.s==='nodata') p.i.odd=!!k&&k[0]>=3&&k[1]/k[0]>=.5; else if (S.src!=='BVG'&&p.own&&!taken.has(p)&&!info.has(p.uid)&&k&&k[0]>=2&&!T.approx&&p.d>S.from+120&&p.d<S.to-240) info.set(p.uid,{s:'missing',odd:true,line:p.line,plan:p.d,at:S.id,rem:[]}); }
   }
   return {v:(prev?prev.v:0)+1,trips,info,stat};
 }

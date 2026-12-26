@@ -16,7 +16,7 @@ header{background:var(--y);color:var(--yi);padding:calc(8px + var(--safeT)) max(
 .modes{display:flex;gap:4px;margin-left:auto}.modes button{width:44px;padding:0;display:grid;place-items:center;border-radius:12px;opacity:.5}.modes button[aria-pressed=true]{background:#fff;opacity:1}
 .modes button[aria-pressed=false]{background:linear-gradient(to top right,transparent 48%,currentColor 48% 51%,transparent 51%)}
 #timebox{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.seg{display:flex;background:#fff;border-radius:12px;overflow:hidden}.seg button[aria-pressed=true]{background:var(--yi);color:#fff}#dt{flex:1;min-width:190px;height:44px;border:0;border-radius:12px;background:#fff;color:#17150a;color-scheme:light;padding:0 10px;font-size:16px}
-.seg.wide{margin-top:10px}.seg.wide button{flex:1;text-align:center;font-weight:600}.av{font-size:15px;margin-top:2px}.zone{border-top:1px solid var(--line)}.zone summary{min-height:48px;padding-top:12px;color:var(--ink);font-size:16px}.zone[open]{padding-bottom:14px}
+.seg.wide{margin-top:10px}.seg.wide button{flex:1;text-align:center;font-weight:600}.zone{border-top:1px solid var(--line)}.zone summary{min-height:48px;padding-top:12px;color:var(--ink);font-size:16px}.zone[open]{padding-bottom:14px}
 .goals{display:flex;gap:2px;overflow-x:auto;margin:10px -16px -12px;padding:0 16px;scrollbar-width:none}.goals button{flex:none;padding:0 12px;font-weight:600;border-bottom:4px solid transparent}.goals button[aria-pressed=true]{border-color:var(--yi);font-weight:800}
 #note,#list,#legs,#gBody,#gHero,#setBody,#sug{padding-inline:max(16px,calc(50vw - 340px))}
 #note:not(:empty){padding-block:10px;background:var(--p);font-size:14px;color:var(--mut)}#note b{color:var(--ink)}#note .bad{color:var(--red);font-weight:700}

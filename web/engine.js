@@ -77,10 +77,9 @@ function tracePath(p,node){ // Knoten → Startpunkt
 const OVER = { // Sekunden: Fahrzeug finden/freischalten, abstellen
   scooter:[120,40], share:[120,50], own:[50,70], moped:[240,75], car:[300,240] };
 const cache = new Map();
-/* ---------- Geschäftsgebiete und freie Fahrzeuge je Anbieter ----------
-   ZN.z: Anbieter-ID → Zonen, höchste zuerst; Punktstatus 0 außerhalb, 1 abstellen erlaubt, 2 nur an Parkstation, 3 kleines Parkverbot
-   o.avail: [{x,y,p:{Name:{near,n,st}}}] Lage an Start-/Endpunkten (Abstand zum nächsten freien Fahrzeug, Anzahl, nächste Parkstation in m) */
-const ZN={v:0,z:new Map()}, MASK=new Map(), NEAR={scooter:300,share:300,moped:500,car:700};
+/* ---------- Geschäftsgebiete je Anbieter ----------
+   ZN.z: Anbieter-ID → Zonen, höchste zuerst; Punktstatus 0 außerhalb, 1 abstellen erlaubt, 2 nur an Parkstation, 3 kleines Parkverbot */
+const ZN={v:0,z:new Map()}, MASK=new Map();
 function polyline(s,prec){ const o=[],f=10**prec; let i=0,la=0,lo=0; while(i<s.length){ for (let q=0;q<2;q++){ let b,sh=1,v=0; do{ b=s.charCodeAt(i++)-63; v+=(b&31)*sh; sh*=32; }while(b>=32); const d=v%2?-(v+1)/2:v/2; q?lo+=d:la+=d; } o.push(qx(lo/f),qy(la/f)); } return o; }
 const inRing=(R,x,y)=>{ let c=false; for (let i=0,j=R.length-2;i<R.length;j=i,i+=2) if ((R[i+1]>y)!==(R[j+1]>y)&&x<(R[j]-R[i])*(y-R[i+1])/(R[j+1]-R[i+1])+R[i]) c=!c; return c; };
 function setZones(list){ // Zonen aus der Transitous-Antwort
@@ -89,18 +88,14 @@ function setZones(list){ // Zonen aus der Transitous-Antwort
 function zoneAt(id,x,y){ for (const z of ZN.z.get(id)) if (x>=z.b[0]&&x<=z.b[2]&&y>=z.b[1]&&y<=z.b[3]&&z.a.some(p=>inRing(p[0],x,y)&&!p.slice(1).some(h=>inRing(h,x,y)))) return z.s; return 0; }
 const areaOf=q=>q.area||(q.area=N.areas[N.sar[nearestStop(q.x,q.y)]][0]);
 const zoneOf=(p,q)=>p.feed&&ZN.z.has(p.feed)?zoneAt(p.feed,q.x,q.y):p.area&&!p.area.includes(areaOf(q))?0:1;
-function availAt(o,p,q){ let b=null,bd=130; for (const a of o.avail||[]) if (a.p[p.name]){ const d=dist(a.x,a.y,q.x,q.y); if (d<bd){bd=d;b=a.p[p.name];} } return b; }
-function canStart(o,p,q){ if (!zoneOf(p,q)) return false; const a=availAt(o,p,q); return !a||a.near<=NEAR[p.mode]; }
-function canEnd(o,p,q){ const z=zoneOf(p,q); if (z!==2) return z>0; const a=availAt(o,p,q); return !a||a.st<=300; }
-function stopMask(o,p){ // [Start möglich, Ende möglich] je Halt
+function stopMask(p){ // Halte im Gebiet
   const k=[p.name,p.feed||'',p.area?p.area.join():'*',ZN.v].join('|'); let m=MASK.get(k); if (!m){ m=new Uint8Array(N.S); const feed=p.feed&&ZN.z.has(p.feed), A=p.area&&!feed?new Set(p.area):null; for (let s=0;s<N.S;s++) m[s]=feed?zoneAt(p.feed,N.sx[s],N.sy[s])?1:0:!A||A.has(N.areas[N.sar[s]][0])?1:0; if (MASK.size>30) MASK.clear(); MASK.set(k,m); }
-  const c=o.masks[p.name]; if (c) return c; const S=m.slice(), E=m.slice(); for (const a of o.avail||[]) if (a.p[p.name]) for (let s=0;s<N.S;s++) if (m[s]&&Math.abs(N.sx[s]-a.x)<200&&Math.abs(N.sy[s]-a.y)<230){ const q={x:N.sx[s],y:N.sy[s],area:N.areas[N.sar[s]][0]}; S[s]=canStart(o,p,q)?1:0; E[s]=canEnd(o,p,q)?1:0; }
-  return o.masks[p.name]=[S,E]; }
+  return m; }
 /* Zeit von/zu jedem Halt für einen Endpunkt und ein Verkehrsmittel */
 function reach(pt, mode, o, back){ // back: Weg endet am Punkt (Halt → Ziel)
   const key=[pt.node,mode,o.walkScale,o.max[mode],o.zoneKey,back?1:0,pt.x,pt.y].join('|'); let r=cache.get(key); if (r) return r;
   const walk=mode==='walk', d=dijkstra([[pt.node,0]],mode,walk?o.walkScale:1,o.max[mode]), sec=new Float32Array(N.S).fill(INF), via=new Int32Array(N.S).fill(-1);
-  const [a,b]=walk?[0,0]:OVER[mode], ps=walk||mode==='own'?null:o.providers.filter(p=>p.on&&p.mode===mode&&(back?canEnd:canStart)(o,p,pt)).map(p=>stopMask(o,p)[back?0:1]);
+  const [a,b]=walk?[0,0]:OVER[mode], ps=walk||mode==='own'?null:o.providers.filter(p=>p.on&&p.mode===mode&&zoneOf(p,pt)).map(p=>stopMask(p));
   if (!ps || ps.length) for (let s=0;s<N.S;s++){
     if (ps && !ps.some(m=>m[s])) continue;
     for (let i=N.lo[s];i<N.lo[s+1];i++){ const x=d.t[N.lk[i]]; if (x>o.max[mode]) continue; const y=x+N.la[i]/o.walkScale+a+b; if (y<sec[s]){sec[s]=y;via[s]=N.lk[i];} }
@@ -182,10 +177,10 @@ function raptor(T, q){ // q: seeds(B0), need(tier), egress(s,t), kinds, mid, max
     for (const s of hit){ const a=C.A[s]; if (a>=goal) continue; put(s,a+need.same,s); for (let i=N.to[s];i<N.to[s+1];i++) put(N.tt[i],a+need(i),s); }
     if (q.mid && k<=2){
       const z=q.mid, seeds=[]; const from=new Map();
-      for (const s of hit) if (N.sk[s]&7) if (z.ms.some(m=>m[0][s])) for (let i=N.lo[s];i<N.lo[s+1];i++){ const v=C.A[s]+N.la[i]/z.walk+OVER[z.mode][0]; if (v<goal&&(!from.has(N.lk[i])||v<from.get(N.lk[i])[0])) from.set(N.lk[i],[v,s]); }
+      for (const s of hit) if (N.sk[s]&7) if (z.ms.some(m=>m[s])) for (let i=N.lo[s];i<N.lo[s+1];i++){ const v=C.A[s]+N.la[i]/z.walk+OVER[z.mode][0]; if (v<goal&&(!from.has(N.lk[i])||v<from.get(N.lk[i])[0])) from.set(N.lk[i],[v,s]); }
       for (const [n,[v]] of from) seeds.push([n,v]);
       if (seeds.length){ if(seeds.length===1)seeds.push(seeds[0]); const d=dijkstra(seeds,z.mode,1,z.max,goal); C.mid={...d,from,via:new Map()};
-        for (let t=0;t<S;t++) if (z.ms.some(m=>m[1][t])) for (let i=N.lo[t];i<N.lo[t+1];i++){ const x=d.t[N.lk[i]]; if (x>=INF) continue; const v=x+N.la[i]/z.walk+OVER[z.mode][1]+need.first; if (v<bestB[t]&&v<goal){ put(t,v,-2); C.mid.via.set(t,N.lk[i]); } } }
+        for (let t=0;t<S;t++) if (z.ms.some(m=>m[t])) for (let i=N.lo[t];i<N.lo[t+1];i++){ const x=d.t[N.lk[i]]; if (x>=INF) continue; const v=x+N.la[i]/z.walk+OVER[z.mode][1]+need.first; if (v<bestB[t]&&v<goal){ put(t,v,-2); C.mid.via.set(t,N.lk[i]); } } }
     }
     marked=[...nm];
   }
@@ -213,8 +208,8 @@ const GOALS={
   cheap:   {walk:.15,change:3,  ride:2, dur:.1, euro:5, buffer:60, sprintMin:12,sprint:true} };
 function prepare(opt){
   const g=GOALS[opt.goal]||GOALS.balanced, o={...opt,g,minPerEuro:(opt.minPerEuro||1.5)*g.euro,buffer:Math.max(g.buffer,opt.buffer||0),sprint:opt.sprint&&g.sprint,sprintMin:Math.max(2,(opt.sprintMin||8)+(g.sprintMin||8)-8)};
-  if (g.maxWalk) o.max={...opt.max,walk:Math.max(opt.max.walk,g.maxWalk)}; o.masks={};
-  o.zoneKey=ZN.v+JSON.stringify([o.providers.map(p=>[p.name,p.on,p.mode,p.feed,p.area]),o.avail||0]);
+  if (g.maxWalk) o.max={...opt.max,walk:Math.max(opt.max.walk,g.maxWalk)};
+  o.zoneKey=ZN.v+JSON.stringify([o.providers.map(p=>[p.name,p.on,p.mode,p.feed,p.area])]);
   N.tb.set(N.tb0); const ov=opt.overrides||{};
   if (Object.keys(ov).length) for (let s=0;s<N.S;s++) for (let i=N.to[s];i<N.to[s+1];i++){ const v=ov[pairKey(s,N.tt[i])]; if (v) N.tb[i]=v; }
   const run=1/(opt.runScale||1);
@@ -226,8 +221,8 @@ const pairKey=(a,b)=>`${N.stationIds[N.sst[a]]}-${N.stationIds[N.sst[b]]}-${N.sk
 function open(p,t){ if (!p.block) return true; const h=((t/3600)%24+24)%24,[a,b]=p.block; return a>b ? !(h>=a||h<b) : !(h>=a&&h<b); }
 const price=(p,sec,m)=>p.base+p.min*Math.ceil(sec/60)+p.km*m/1000;
 function provider(o,mode,t,sec,m,A,B){ // günstigster Anbieter, der bei A starten und bei B enden kann
-  if (mode==='own') return {name:'Eigenes Rad',cost:0}; const shut=[], out=[], ok=[]; for (const p of o.providers) if (p.on&&p.mode===mode){ if (A&&!canStart(o,p,A)){ out.push([p.name,zoneOf(p,A)?'leer':'start']); continue; } if (B&&!canEnd(o,p,B)){ out.push([p.name,zoneOf(p,B)?'station':'ziel']); continue; } if(!open(p,t)){shut.push(p.name);continue;} ok.push({name:p.name,cost:price(p,sec,m),end:B?zoneOf(p,B):1,exact:!!(p.feed&&ZN.z.has(p.feed)),known:!!p.area}); }
-  ok.sort((a,b)=>a.cost-b.cost); return ok.length?{...ok[0],shut,out,alts:ok.slice(1).map(x=>({name:x.name,cost:x.cost,end:x.end}))}:null; }
+  if (mode==='own') return {name:'Eigenes Rad',cost:0}; const shut=[], ok=[]; for (const p of o.providers) if (p.on&&p.mode===mode){ if (A&&!zoneOf(p,A)||B&&!zoneOf(p,B)) continue; if(!open(p,t)){shut.push(p.name);continue;} ok.push({name:p.name,cost:price(p,sec,m),end:B?zoneOf(p,B):1,exact:!!(p.feed&&ZN.z.has(p.feed)),known:!!p.area}); }
+  ok.sort((a,b)=>a.cost-b.cost); return ok.length?{...ok[0],shut}:null; }
 const anyOpen=(o,mode,t)=>mode==='own'||mode==='walk'||o.providers.some(p=>p.on&&p.mode===mode&&open(p,t));
 
 let turn=0; const pause=typeof MessageChannel==='undefined'?()=>null:()=>new Promise(r=>setTimeout(r,0));
@@ -249,7 +244,7 @@ async function search(req){
       const okA=anyOpen(o,c[0],t);
       for (let s=0;s<N.S;s++){ let x=A.length>1&&okA?A[0].sec[s]:INF; if (!onb) x=Math.min(x,A[A.length-1].sec[s]); seeds[s]=x<INF?t+x+need.first:INF; }
       const eg=(s,a)=>{ let x=E.length>1&&(c[1]!=='car'&&c[1]!=='moped'&&c[1]!=='scooter'&&c[1]!=='share'||anyOpen(o,c[1],a))?E[0].sec[s]:INF; if(!onb)x=Math.min(x,E[E.length-1].sec[s]); return x; };
-      const q={seeds,need,egress:eg,bound:bound(t),kinds:onb,mid:c[3]?{mode:c[3],ms:o.providers.filter(p=>p.on&&p.mode===c[3]).map(p=>stopMask(o,p)),max:Math.min(900,o.max[c[3]]),walk:o.walkScale}:null}, res=raptor(T,q); runs++;
+      const q={seeds,need,egress:eg,bound:bound(t),kinds:onb,mid:c[3]?{mode:c[3],ms:o.providers.filter(p=>p.on&&p.mode===c[3]).map(stopMask),max:Math.min(900,o.max[c[3]]),walk:o.walkScale}:null}, res=raptor(T,q); runs++;
       let next=INF;
       for (const x of res){ const j=build(T,o,c,tier,A,E,legsOf(T,res,x),onb,F,Z); if (!j) continue; next=Math.min(next,j.dep); if (c===cfg[0]&&tier==='normal') base.push([j.dep,j.arr]); if (j.dep>=start-1){ const old=J.get(j.id); if(!old||j.score<old.score) J.set(j.id,j); } }
       if (next===INF) break; t=Math.max(t,next)+60;
@@ -275,7 +270,7 @@ function rideLeg(o,mode,r,node,start,A,B){ // Weg Endpunkt↔Knoten, pts: vom Kn
   const t=tracePath(r.p,node), sec=r.t[node];
   if (mode==='walk') return {t:'walk',dep:start,arr:start+sec,m:t.m,pts:t.pts};
   const p=provider(o,mode,start,sec,t.m,A,B); if (!p) return null; const [a,b]=OVER[mode];
-  return {t:'ride',mode,dep:start,arr:start+sec+a+b,ride:sec,m:t.m,pts:t.pts,prov:p.name,cost:p.cost,shut:p.shut,out:p.out,alts:p.alts,end:p.end,exact:p.exact,known:p.known,A:[A.x,A.y],B:[B.x,B.y]};
+  return {t:'ride',mode,dep:start,arr:start+sec+a+b,ride:sec,m:t.m,pts:t.pts,prov:p.name,cost:p.cost,shut:p.shut,end:p.end,exact:p.exact,known:p.known};
 }
 const at=s=>({x:N.sx[s],y:N.sy[s],area:N.areas[N.sar[s]][0]});
 function build(T,o,c,tier,A,E,legs,onb,F,Z){
@@ -291,7 +286,7 @@ function build(T,o,c,tier,A,E,legs,onb,F,Z){
   legs.forEach((l,i)=>{
     const L=T.lanes[l.li], r=L.rows[l.tr], ln=N.lines[N.pl[L.p]];
     if (i){ const x=legs[i-1], arr=T.lanes[x.li].rows[x.tr][2*x.a], dep=r[2*l.b+1], w=req[i-1], slack=dep-arr;
-      if (l.mid){ const p=provider(o,'scooter',arr,l.mid.sec,l.mid.m,at(x.to),at(l.from)); if(!p) return risk=99; const dur=l.mid.sec+160; out.push({t:'ride',mode:'scooter',dep:arr,arr:Math.min(dep,arr+dur),ride:l.mid.sec,m:l.mid.m,pts:rev(l.mid.pts),prov:p.name,cost:p.cost,shut:p.shut,out:p.out,alts:p.alts,end:p.end,exact:p.exact,known:p.known,A:[N.sx[x.to],N.sy[x.to]],B:[N.sx[l.from],N.sy[l.from]],mid:true,from:nm(x.to),to:nm(l.from)}); }
+      if (l.mid){ const p=provider(o,'scooter',arr,l.mid.sec,l.mid.m,at(x.to),at(l.from)); if(!p) return risk=99; const dur=l.mid.sec+160; out.push({t:'ride',mode:'scooter',dep:arr,arr:Math.min(dep,arr+dur),ride:l.mid.sec,m:l.mid.m,pts:rev(l.mid.pts),prov:p.name,cost:p.cost,shut:p.shut,end:p.end,exact:p.exact,known:p.known,mid:true,from:nm(x.to),to:nm(l.from)}); }
       else { const nn=w.n/o.walkScale, rn=Math.min(w.r*o.run,nn), stay=x.to===l.from&&T.lanes[x.li].kind===L.kind&&N.pl[T.lanes[x.li].p]===N.pl[L.p]&&slack<=240;
         const lv=stay||x.to===l.from?0:slack>=nn+o.buffer?0:slack>=nn?1:slack>=rn?2:3; risk=Math.max(risk,lv);
         out.push({t:'change',dep:arr,arr:dep,slack,walk:Math.round(nn),run:Math.round(rn),lv,stay,at:nm(x.to),to:nm(l.from),same:N.sst[x.to]===N.sst[l.from],key:pairKey(x.to,l.from),pa:N.plat[x.to],pb:N.plat[l.from],fs:x.to,ts:l.from,bdep:dep}); } }

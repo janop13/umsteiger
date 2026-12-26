@@ -1,0 +1,24 @@
+name: Fahrplan auffrischen und veröffentlichen
+on: { push: { branches: [main] }, workflow_dispatch: {}, schedule: [{ cron: '23 2 * * 1,4' }] }
+permissions: { contents: read, pages: write, id-token: write }
+concurrency: pages
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.d.outputs.page_url }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install numpy scipy pyarrow
+      - uses: actions/cache@v4
+        with: { path: work/graph.pkl, key: 'graph-${{ hashFiles(''build/build_graph.py'') }}' }
+      - run: |
+          mkdir -p work gtfs
+          curl -sSLf -o gtfs.zip https://www.vbb.de/vbbgtfs && unzip -q gtfs.zip -d gtfs
+          sh build/build.sh "$PWD/gtfs" "$PWD/work"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: web }
+      - id: d
+        uses: actions/deploy-pages@v4

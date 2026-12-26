@@ -1,0 +1,419 @@
+/* Umsteiger – Routing-Kern. Läuft im Web Worker (Browser) und in Node (Tests).
+   Zeiten: Sekunden seit Mitternacht des Abfragetags. */
+'use strict';
+const INF = 1e9, KIND = ['R','S','U','T','B','F'];
+const TY = {uint8:Uint8Array,uint16:Uint16Array,uint32:Uint32Array};
+let N, G, AD, PO;                       // Netz, Graph, Adressen, Orte
+
+function unpack(buf){
+  const n = new DataView(buf).getUint32(0,true), o = JSON.parse(new TextDecoder().decode(new Uint8Array(buf,4,n)));
+  for (const [k,[t,off,len]] of Object.entries(o.arrays)) o[k] = new TY[t](buf, 4+n+off, len);
+  delete o.arrays; return o;
+}
+const prefix = a => { const p = new Uint32Array(a.length+1); for (let i=0;i<a.length;i++) p[i+1]=p[i]+a[i]; return p; };
+
+function load(net, graph, addr, places){
+  N = unpack(net); G = unpack(graph); AD = unpack(addr); PO = places ? unpack(places) : null;
+  N.S = N.sx.length; N.to_ = N.to; N.to = prefix(N.tn); N.lo = prefix(N.ln); N.po = prefix(N.pn); N.co = prefix(N.pc);
+  N.tb0 = N.tb.slice();
+  // Profile: Offsets je Muster ausrollen
+  N.pfo = new Uint32Array(N.pn.length+1); for (let i=0;i<N.pn.length;i++) N.pfo[i+1] = N.pfo[i]+N.pp[i]*N.pn[i]*2;
+  // Graph als CSR
+  const m = G.el.length, n = G.n, a = new Uint32Array(m), b = new Uint32Array(m), deg = new Uint32Array(n+1);
+  let c = 0; for (let i=0;i<m;i++){ c+=G.ea[i]; a[i]=c; b[i]=c+G.eb[i]; deg[a[i]+1]++; deg[b[i]+1]++; }
+  for (let i=0;i<n;i++) deg[i+1]+=deg[i];
+  const pos = deg.slice(), to = new Uint32Array(2*m), ed = new Uint32Array(2*m);
+  for (let i=0;i<m;i++){ to[pos[a[i]]]=b[i]; ed[pos[a[i]]++]=i; to[pos[b[i]]]=a[i]; ed[pos[b[i]]++]=i; }
+  Object.assign(G,{a,b,off:deg,to,ed});
+  // Rasterindex für "nächster Knoten"
+  const cell = 512; G.cells = new Map();
+  for (let i=0;i<n;i++){ if (deg[i]===deg[i+1]) continue; const k=(G.nx[i]/cell|0)*1000+(G.ny[i]/cell|0); let l=G.cells.get(k); if(!l) G.cells.set(k,l=[]); l.push(i); }
+  AD.o = prefix(AD.cnt); buildSearch();
+  return {from:N.from,to:N.to_,expired:N.expired,built:N.built,areas:N.areas.filter(x=>x[1]).map(x=>x[0]).sort((x,y)=>x.localeCompare(y,'de'))};
+}
+const [BX0,BY0,BX1,BY1] = [13.05,52.33,13.80,52.69], KX=(BX1-BX0)*67950/65535, KY=(BY1-BY0)*111250/65535;
+const qx = lon => (lon-BX0)/(BX1-BX0)*65535, qy = lat => (lat-BY0)/(BY1-BY0)*65535;
+const lon = x => BX0+x/65535*(BX1-BX0), lat = y => BY0+y/65535*(BY1-BY0);
+const dist = (x1,y1,x2,y2) => Math.hypot((x1-x2)*KX,(y1-y2)*KY);
+
+function nearestNode(x,y){
+  let best=-1,bd=INF; const cx=x/512|0, cy=y/512|0;
+  for (let r=0;r<12;r++){
+    for (let i=-r;i<=r;i++) for (let j=-r;j<=r;j++){ if (Math.max(Math.abs(i),Math.abs(j))!==r) continue;
+      for (const k of G.cells.get((cx+i)*1000+cy+j)||[]){ if (G.ec[G.ed[G.off[k]]]===6) continue; const d=dist(x,y,G.nx[k],G.ny[k]); if (d<bd){bd=d;best=k;} } }
+    if (best>=0 && bd < r*340) break;
+  }
+  return best;
+}
+function nearestStop(x,y){ let b=0,bd=INF; for (let i=0;i<N.S;i++){ const d=dist(x,y,N.sx[i],N.sy[i]); if(d<bd){bd=d;b=i;} } return b; }
+
+/* ---------- Dijkstra auf dem Straßennetz ---------- */
+//                Treppe Fußweg Weg  Service Neben Haupt Autobahn   (m/s; 0 = gesperrt)
+const SPEED = { walk:    [.85, 1.35, 1.35, 1.35, 1.35, 1.35, 0],
+                scooter: [.4,  2.6,  4.0,  3.8,  4.7,  5.0,  0],
+                bike:    [.4,  2.8,  4.4,  3.9,  4.9,  5.2,  0],
+                moped:   [0,   1.2,  1.3,  3.0,  5.8,  8.0,  0],
+                car:     [0,   1.2,  1.2,  2.8,  5.4,  7.6, 16] };
+const speedOf = m => SPEED[m==='share'||m==='own' ? 'bike' : m];
+class Heap { constructor(){this.k=[];this.v=[];}
+  push(k,v){ const K=this.k,V=this.v; let i=K.length; K.push(k);V.push(v); while(i){const p=(i-1)>>1; if(K[p]<=k)break; K[i]=K[p];V[i]=V[p];i=p;} K[i]=k;V[i]=v; }
+  pop(){ const K=this.k,V=this.v,v=V[0]; this.top=K[0]; const k=K.pop(),w=V.pop(),n=K.length; if(n){let i=0;for(;;){let c=2*i+1;if(c>=n)break;if(c+1<n&&K[c+1]<K[c])c++;if(K[c]>=k)break;K[i]=K[c];V[i]=V[c];i=c;}K[i]=k;V[i]=w;} return v; } }
+/* seeds: [[node, t0]…]; max: Fahrzeit ab Start; liefert Zeit und Vorgänger je Knoten */
+function dijkstra(seeds, mode, scale, max, bound=INF){
+  const sp=speedOf(mode).map(v=>v?1/(v*scale):0), t=new Float32Array(G.n).fill(INF), p=new Int32Array(G.n).fill(-1), src=seeds.length>1?new Float32Array(G.n):null, h=new Heap();
+  for (const [n,s] of seeds) if (s<t[n]) { t[n]=s; if(src)src[n]=s; h.push(s,n); }
+  const base = seeds.length===1?seeds[0][1]:0;
+  while (h.k.length){
+    const u=h.pop(), d=h.top; if (d>t[u]+.01) continue; if (d>bound) break; if (d-(src?src[u]:base)>max) continue;
+    for (let i=G.off[u];i<G.off[u+1];i++){ const e=G.ed[i], s=sp[G.ec[e]]; if(!s) continue; const v=G.to[i], x=d+G.el[e]*s; if (x<t[v]-.01){ t[v]=x;p[v]=u; if(src)src[v]=src[u]; h.push(x,v); } }
+  }
+  return {t,p};
+}
+function tracePath(p,node){ // Knoten → Startpunkt
+  const pts=[]; let m=0, u=node;
+  for (;;){ pts.push(G.nx[u],G.ny[u]); const v=p[u]; if (v<0) break; for (let i=G.off[u];i<G.off[u+1];i++) if (G.to[i]===v){ m+=G.el[G.ed[i]]; break; } u=v; }
+  return {pts,m,end:u};
+}
+const OVER = { // Sekunden: Fahrzeug finden/freischalten, abstellen
+  scooter:[120,40], share:[120,50], own:[50,70], moped:[240,75], car:[300,240] };
+const cache = new Map();
+/* Zeit von/zu jedem Halt für einen Endpunkt und ein Verkehrsmittel */
+function reach(pt, mode, o){
+  const key=[pt.node,mode,o.walkScale,o.max[mode],o.zoneKey].join('|'); let r=cache.get(key); if (r) return r;
+  const walk=mode==='walk', d=dijkstra([[pt.node,0]],mode,walk?o.walkScale:1,o.max[mode]), sec=new Float32Array(N.S).fill(INF), via=new Int32Array(N.S).fill(-1);
+  const zone=o.zones[mode], [a,b]=walk?[0,0]:OVER[mode];
+  if (walk || !zone || zone.has(pt.area)) for (let s=0;s<N.S;s++){
+    if (zone && !zone.has(N.areas[N.sar[s]][0])) continue;
+    for (let i=N.lo[s];i<N.lo[s+1];i++){ const x=d.t[N.lk[i]]; if (x>o.max[mode]) continue; const y=x+N.la[i]/o.walkScale+a+b; if (y<sec[s]){sec[s]=y;via[s]=N.lk[i];} }
+  }
+  r={sec,via,p:d.p,t:d.t,mode}; if (cache.size>40) cache.delete(cache.keys().next().value); cache.set(key,r); return r;
+}
+
+/* ---------- Tagesfahrplan inkl. Echtzeit ---------- */
+const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const addDay = (s,n) => { const d=new Date(s+'T12:00'); d.setDate(d.getDate()+n); return iso(d); };
+function easter(y){ const a=y%19,b=y/100|0,c=y%100,d=(19*a+b-(b/4|0)-((b-((b+8)/25|0)+1)/3|0)+15)%30,e=(32+2*(b%4)+2*(c/4|0)-d-c%4)%7,f=d+e-7*((a+11*d+22*e)/451|0)+114; return `${y}-${String(f/31|0).padStart(2,'0')}-${String(f%31+1).padStart(2,'0')}`; }
+function dayType(s){ // 0 = Sonn-/Feiertag, 1–5 werktags, 6 = Samstag
+  const md=s.slice(5), E=easter(+s.slice(0,4));
+  if (['01-01','03-08','05-01','10-03','12-25','12-26'].includes(md) || [-2,1,39,50].some(n=>addDay(E,n)===s)) return 0;
+  const w=new Date(s+'T12:00').getDay(); return w && (md==='12-24'||md==='12-31') ? 6 : w;
+}
+function serviceDay(s){ // Index im Fahrplanfenster; außerhalb: letzter Tag gleichen Typs
+  const i=Math.round((new Date(s+'T12:00')-new Date(N.from+'T12:00'))/864e5), n=Math.round((new Date(N.to_+'T12:00')-new Date(N.from+'T12:00'))/864e5);
+  if (i>=0&&i<=n) return {i,approx:false};
+  const t=dayType(s); for (let k=n;k>=0;k--) if (new Date(addDay(N.from,k)+'T12:00').getDay()===t) return {i:k,approx:true};
+  return {i:n,approx:true};
+}
+let TT=null;
+function timetable(date, live){
+  const key=date+'|'+(live?live.v:0); if (TT&&TT.key===key) return TT;
+  if (!N.act) N.act=new Map();
+  const days=[[-1],[0],[1]].map(([o])=>{ const d=serviceDay(addDay(date,o)); let a=N.act.get(d.i); if(!a){a=new Uint8Array(N.services.length);N.services.forEach((m,i)=>{if(m.includes(d.i))a[i]=1;});N.act.set(d.i,a);} return {o:o*86400,a,approx:d.approx}; });
+  const lanes=[], at=Array.from({length:N.S},()=>[]), LV=live&&live.trips;
+  for (let p=0;p<N.pl.length;p++){
+    const n=N.pn[p], c0=N.co[p], pf=N.pfo[p], list=[]; let t0=0; const st=new Uint32Array(N.pc[p]);
+    for (let i=0;i<N.pc[p];i++){ if(i===0)t0=N.ts[c0]; else t0=(t0+N.ts[c0+i])&65535; st[i]=t0; }
+    for (const D of days) for (let i=0;i<st.length;i++){
+      if (!D.a[N.tv[c0+i]]) continue; const s=st[i]*6+D.o; if (s>86400+6*3600||s<-6*3600) continue;
+      list.push([s,c0+i,D.o]);
+    }
+    if (!list.length) continue; list.sort((a,b)=>a[0]-b[0]);
+    const mine=[];
+    for (const [s,id,o] of list){
+      const row=new Int32Array(2*n), q=pf+N.tp[id]*n*2; let x=s; for (let k=0;k<2*n;k++){ x+=N.prof[q+k]*6; row[k]=x; }
+      const uid=id+'/'+o, L=LV&&LV.get(uid);
+      if (L){ if (L.cancel) continue; if (L.delay.length) for (let k=0;k<n;k++){ let d=L.delay[0][1]; for (const [pos,v] of L.delay) if (pos<=k) d=v; row[2*k]+=d; row[2*k+1]+=d; } }
+      let l=null; for (const m of mine){ const z=m.rows[m.rows.length-1]; let ok=true; for (let k=0;k<2*n;k++) if (row[k]<z[k]){ok=false;break;} if(ok){l=m;break;} }
+      if (!l) mine.push(l={p,n,rows:[],ids:[]}); l.rows.push(row); l.ids.push(uid);
+    }
+    for (const l of mine){ l.stops=N.ps.subarray(N.po[p],N.po[p]+n); l.fl=N.pf.subarray(N.po[p],N.po[p]+n); l.kind=N.lines[N.pl[p]][1]; const li=lanes.push(l)-1; for (let k=0;k<n;k++) at[l.stops[k]].push(li,k); }
+  }
+  return TT={key,date,lanes,at,approx:days[1].approx};
+}
+
+/* ---------- RAPTOR ---------- */
+const mk=()=>({A:new Float64Array(N.S).fill(INF),B:new Float64Array(N.S).fill(INF),al:new Int32Array(N.S),ai:new Int32Array(N.S),ab:new Int16Array(N.S),ap:new Int16Array(N.S),bf:new Int32Array(N.S).fill(-1)});
+function raptor(T, q){ // q: seeds(B0), need(tier), egress(s,t), kinds, mid, maxK
+  const {need,kinds}=q, S=N.S, R=[mk()], bestA=new Float64Array(S).fill(INF), bestB=new Float64Array(S).fill(INF), out=[]; let goal=q.bound||INF, marked=[];
+  for (let s=0;s<S;s++) if (q.seeds[s]<INF){ R[0].B[s]=bestB[s]=q.seeds[s]; marked.push(s); }
+  for (let k=1;k<=(q.maxK||5)&&marked.length;k++){
+    const P=R[k-1], C=mk(); R.push(C); const Q=new Map();
+    for (const s of marked){ const a=T.at[s]; for (let i=0;i<a.length;i+=2){ const l=a[i],x=Q.get(l); if (x===undefined||a[i+1]<x) Q.set(l,a[i+1]); } }
+    const hit=[];
+    for (const [li,p0] of Q){
+      const L=T.lanes[li]; if (kinds && !kinds.includes(L.kind)) continue;
+      let tr=-1, bp=0; const n=L.n, rows=L.rows;
+      for (let i=p0;i<n;i++){
+        const s=L.stops[i];
+        if (tr>=0 && (L.fl[i]&2)){ const a=rows[tr][2*i]; if (a<bestA[s]&&a<goal){ bestA[s]=a; if (C.A[s]===INF) hit.push(s); C.A[s]=a;C.al[s]=li;C.ai[s]=tr;C.ab[s]=bp;C.ap[s]=i; } }
+        const b=P.B[s];
+        if (b<INF && (L.fl[i]&1) && i<n-1 && (tr<0||b<=rows[tr][2*i+1])){
+          let lo=0,hi=tr<0?rows.length:tr; while(lo<hi){const m=(lo+hi)>>1; if(rows[m][2*i+1]>=b)hi=m;else lo=m+1;}
+          if (lo<rows.length && (tr<0||lo<tr)){tr=lo;bp=i;}
+        }
+      }
+    }
+    // Ziel
+    let bs=-1,bt=goal; for (const s of hit){ const e=q.egress(s,C.A[s]); if (C.A[s]+e<bt){bt=C.A[s]+e;bs=s;} }
+    if (bs>=0){ goal=bt; out.push({k,s:bs,arr:bt}); }
+    // Umstiege
+    const nm=new Set();
+    const put=(t,v,f)=>{ if (v<bestB[t]&&v<goal){bestB[t]=v;C.B[t]=v;C.bf[t]=f;nm.add(t);} };
+    for (const s of hit){ const a=C.A[s]; if (a>=goal) continue; put(s,a+need.same,s); for (let i=N.to[s];i<N.to[s+1];i++) put(N.tt[i],a+need(i),s); }
+    if (q.mid && k<=2){
+      const z=q.mid, seeds=[]; const from=new Map();
+      for (const s of hit) if (N.sk[s]&7) if (!z.zone||z.zone.has(N.areas[N.sar[s]][0])) for (let i=N.lo[s];i<N.lo[s+1];i++){ const v=C.A[s]+N.la[i]/z.walk+OVER[z.mode][0]; if (v<goal&&(!from.has(N.lk[i])||v<from.get(N.lk[i])[0])) from.set(N.lk[i],[v,s]); }
+      for (const [n,[v]] of from) seeds.push([n,v]);
+      if (seeds.length){ if(seeds.length===1)seeds.push(seeds[0]); const d=dijkstra(seeds,z.mode,1,z.max,goal); C.mid={...d,from,via:new Map()};
+        for (let t=0;t<S;t++) if (!z.zone||z.zone.has(N.areas[N.sar[t]][0])) for (let i=N.lo[t];i<N.lo[t+1];i++){ const x=d.t[N.lk[i]]; if (x>=INF) continue; const v=x+N.la[i]/z.walk+OVER[z.mode][1]+need.first; if (v<bestB[t]&&v<goal){ put(t,v,-2); C.mid.via.set(t,N.lk[i]); } } }
+    }
+    marked=[...nm];
+  }
+  out.R=R; return out;
+}
+function legsOf(T, res, o){ // Rückverfolgung → nur ÖPNV-Legs + Verbindungsart
+  const legs=[]; let k=o.k, s=o.s;
+  while (k>0){
+    const C=res.R[k], li=C.al[s], L=T.lanes[li], b=C.ab[s], a=C.ap[s]; legs.unshift({li,tr:C.ai[s],b,a,from:L.stops[b],to:s});
+    const bs=L.stops[b]; k--; if (k===0) break; const P=res.R[k], f=P.bf[bs];
+    if (f===-2){ const n=P.mid.via.get(bs), t=tracePath(P.mid.p,n), src=P.mid.from.get(t.end)[1]; legs[0].mid={pts:t.pts,m:t.m,sec:P.mid.t[n]-P.mid.t[t.end]}; s=src; }
+    else s=f;
+  }
+  return legs;
+}
+const walkBetween=(a,b)=>{ if(a===b) return {n:0,r:0}; for (let i=N.to[a];i<N.to[a+1];i++) if (N.tt[i]===b) return {n:N.ta[i],r:N.tb[i],i}; return {n:300,r:200}; };
+
+/* ---------- Suche ---------- */
+/* Reiseziele: Gewichte in "gefühlten Minuten". walk = je Gehminute, change = je Umstieg, ride = je Sharing-Fahrt, dur = je Fahrminute */
+const GOALS={
+  fast:    {walk:.2, change:1.5,ride:1, dur:.1, euro:.4,buffer:30, sprintMin:5, sprint:true},
+  balanced:{walk:.35,change:3,  ride:2, dur:.15,euro:1, buffer:60, sprintMin:8, sprint:true},
+  relaxed: {walk:.1, change:7,  ride:6, dur:.1, euro:1, buffer:180,sprint:false},
+  stroll:  {walk:-.75,change:4, ride:14,dur:0,  euro:1, buffer:120,sprint:false,maxWalk:2700},
+  cheap:   {walk:.15,change:3,  ride:2, dur:.1, euro:5, buffer:60, sprintMin:12,sprint:true} };
+function prepare(opt){
+  const g=GOALS[opt.goal]||GOALS.balanced, o={...opt,g,minPerEuro:(opt.minPerEuro||1.5)*g.euro,buffer:Math.max(g.buffer,opt.buffer||0),sprint:opt.sprint&&g.sprint,sprintMin:Math.max(2,(opt.sprintMin||8)+(g.sprintMin||8)-8)};
+  if (g.maxWalk) o.max={...opt.max,walk:Math.max(opt.max.walk,g.maxWalk)}; o.zones={}; for (const m of ['scooter','share','moped','car']) o.zones[m]=opt.zone&&opt.zone[m]?new Set(opt.zone[m]):null;
+  o.zoneKey=JSON.stringify(opt.zone||{}).length+':'+Object.values(opt.zone||{}).map(z=>z&&z.join()).join();
+  N.tb.set(N.tb0); const ov=opt.overrides||{};
+  if (Object.keys(ov).length) for (let s=0;s<N.S;s++) for (let i=N.to[s];i<N.to[s+1];i++){ const v=ov[pairKey(s,N.tt[i])]; if (v) N.tb[i]=v; }
+  const run=1/(opt.runScale||1);
+  const normal=i=>N.ta[i]/o.walkScale+o.buffer; normal.same=30; normal.first=60;
+  const sprint=i=>N.ta[i]<=300?Math.max(10,Math.min(N.ta[i],N.tb[i]*run)-30):N.ta[i]/o.walkScale; sprint.same=0; sprint.first=30;
+  o.need={normal,sprint}; o.run=run; return o;
+}
+const pairKey=(a,b)=>`${N.stationIds[N.sst[a]]}-${N.stationIds[N.sst[b]]}-${N.sk[a]}-${N.sk[b]}`;
+function open(p,t){ if (!p.block) return true; const h=((t/3600)%24+24)%24,[a,b]=p.block; return a>b ? !(h>=a||h<b) : !(h>=a&&h<b); }
+const price=(p,sec,m)=>p.base+p.min*Math.ceil(sec/60)+p.km*m/1000;
+function provider(o,mode,t,sec,m){ if (mode==='own') return {name:'Eigenes Rad',cost:0}; let b=null; const shut=[]; for (const p of o.providers) if (p.on&&p.mode===mode){ if(!open(p,t)){shut.push(p.name);continue;} const c=price(p,sec,m); if(!b||c<b.cost) b={name:p.name,cost:c}; } return b&&{...b,shut}; }
+const anyOpen=(o,mode,t)=>mode==='own'||mode==='walk'||o.providers.some(p=>p.on&&p.mode===mode&&open(p,t));
+
+let turn=0; const pause=typeof MessageChannel==='undefined'?()=>null:()=>new Promise(r=>setTimeout(r,0));
+async function search(req){
+  const me=++turn, t00=Date.now(), o=prepare(req.opt), T=timetable(req.date,req.live), F=req.from, Z=req.to; let t0=req.time;
+  for (const p of [F,Z]){ p.node=nearestNode(p.x,p.y); if (!p.area) p.area=N.areas[N.sar[nearestStop(p.x,p.y)]][0]; }
+  const rides=o.modes.filter(m=>m!=='own'), own=o.modes.includes('own'), cfg=[['walk','walk']];
+  for (const m of rides) cfg.push([m,'walk'],['walk',m],[m,m]);
+  for (const a of rides) for (const b of rides) if (a!==b && (a==='scooter'||b==='scooter')) cfg.push([a,b]);
+  if (own){ cfg.push(['own','walk']); for (const m of rides) cfg.push(['own',m]); cfg.push(['own','own','RSUT']); }
+  if (rides.includes('scooter')) cfg.push(['scooter','scooter',null,'scooter']);
+  const J=new Map(), base=[]; let runs=0;
+  const bound=t=>{ let b=INF; for (const [d,a] of base) if (d>=t&&a<b) b=a; return b<INF?b+1:INF; };
+  const reachMin=(pt,m)=>{ const w=reach(pt,'walk',o); return m==='walk'?[w]:[reach(pt,m,o),w]; };
+  const doCfg=(c,tier,start,iters)=>{
+    const A=reachMin(F,c[0]), E=reachMin(Z,c[1]), onb=c[2]; let t=start;
+    for (let it=0;it<iters;it++){
+      const need=o.need[tier], seeds=new Float64Array(N.S);
+      const okA=anyOpen(o,c[0],t);
+      for (let s=0;s<N.S;s++){ let x=A.length>1&&okA?A[0].sec[s]:INF; if (!onb) x=Math.min(x,A[A.length-1].sec[s]); seeds[s]=x<INF?t+x+need.first:INF; }
+      const eg=(s,a)=>{ let x=E.length>1&&(c[1]!=='car'&&c[1]!=='moped'&&c[1]!=='scooter'&&c[1]!=='share'||anyOpen(o,c[1],a))?E[0].sec[s]:INF; if(!onb)x=Math.min(x,E[E.length-1].sec[s]); return x; };
+      const q={seeds,need,egress:eg,bound:bound(t),kinds:onb,mid:c[3]?{mode:c[3],zone:o.zones[c[3]],max:Math.min(900,o.max[c[3]]),walk:o.walkScale}:null}, res=raptor(T,q); runs++;
+      let next=INF;
+      for (const x of res){ const j=build(T,o,c,tier,A,E,legsOf(T,res,x),onb); if (!j) continue; next=Math.min(next,j.dep); if (c===cfg[0]&&tier==='normal') base.push([j.dep,j.arr]); if (j.dep>=start-1){ const old=J.get(j.id); if(!old||j.score<old.score) J.set(j.id,j); } }
+      if (next===INF) break; t=Math.max(t,next)+60;
+    }
+  };
+  let w0=t0;
+  if (req.arriveBy){ // Dauer schätzen, dann davor starten
+    const keep=t0; w0=t0-5400; doCfg(cfg[0],'normal',w0,1); let d=5400; for (const j of J.values()) d=Math.min(d,j.arr-j.dep); J.clear(); base.length=0; w0=keep-d-1500; }
+  for (const c of cfg){ await pause(); if (me!==turn) return {list:[],stale:true}; const x=c[0]!==c[1]&&c[0]!=='walk'&&c[1]!=='walk', it=c[3]||x?1:req.arriveBy?4:3; doCfg(c,'normal',w0,it+(x&&req.arriveBy?1:0)); if (o.sprint&&!c[3]&&!x) doCfg(c,'sprint',w0,Math.min(2,it)); }
+  let L=[...J.values()]; if (req.arriveBy) L=L.filter(j=>j.arr<=req.time);
+  // Reine Direktwege (ohne Bahn) als Vergleich
+  for (const m of ['walk',...o.modes]){ const r=reach(F,m,o); if (r.t[Z.node]<=o.max[m]&&(!o.zones[m]||(o.zones[m].has(F.area)&&o.zones[m].has(Z.area)))){ const s=req.arriveBy?req.time-r.t[Z.node]-600:t0; const g=rideLeg(o,m,r,Z.node,s,true); if(g){ g.pts=rev(g.pts); L.push(finish(o,[g],m+'direkt')); } } }
+  for (const j of L) j.score=j.pen+(req.arriveBy?(req.time-j.dep):(j.arr-t0))/60;
+  const std=L.filter(j=>!j.rides&&j.risk<1&&j.legs.some(l=>l.t==='pt')).sort((a,b)=>req.arriveBy?b.dep-a.dep:a.arr-b.arr)[0];
+  const list=select(L,o,req.arriveBy);
+  for (const j of list){ if (std) j.save=Math.round(((j.dep-std.dep)*(req.arriveBy?1:0)+(std.arr-j.arr)*(req.arriveBy?0:1))/60);
+    const C=j.cfg; if(C){ const E=reachMin(Z,C[1]); planB(T,o,j,C,E); } }
+  if (std) std.std=true;
+  return {list,std:std?{dep:std.dep,arr:std.arr,id:std.id}:null,approx:T.approx,expired:N.expired,to:N.to_,ms:Date.now()-t00,runs,cand:L.length};
+}
+const rev=p=>{const r=[];for(let i=p.length-2;i>=0;i-=2)r.push(p[i],p[i+1]);return r;};
+function rideLeg(o,mode,r,node,start,direct){ // Weg Endpunkt↔Knoten, pts: vom Knoten zum Endpunkt
+  const t=tracePath(r.p,node), sec=r.t[node];
+  if (mode==='walk') return {t:'walk',dep:start,arr:start+sec,m:t.m,pts:t.pts};
+  const p=provider(o,mode,start,sec,t.m); if (!p) return null; const [a,b]=OVER[mode];
+  return {t:'ride',mode,dep:start,arr:start+sec+a+b,ride:sec,m:t.m,pts:t.pts,prov:p.name,cost:p.cost,shut:p.shut};
+}
+function build(T,o,c,tier,A,E,legs,onb){
+  const need=o.need[tier], fa=legs[0].from, la=legs[legs.length-1].to, pickR=(R,s)=>onb||R.length===1?R[0]:(R[0].sec[s]<R[1].sec[s]?R[0]:R[1]);
+  const req=[]; // nötige Zeit zwischen den Legs
+  for (let i=1;i<legs.length;i++){ const x=legs[i-1],y=legs[i], w=walkBetween(x.to,y.from), slack=T.lanes[y.li].rows[y.tr][2*y.b+1]-T.lanes[x.li].rows[x.tr][2*x.a];
+    w.need = y.mid ? slack : w.i===undefined ? (x.to===y.from?Math.min(slack,30):slack) : Math.min(slack, slack>=o.need.normal(w.i) ? o.need.normal(w.i) : slack>=w.n/o.walkScale ? w.n/o.walkScale : need(w.i));
+    if (y.mid) w.need = y.mid.sec+OVER.scooter[0]+OVER.scooter[1]+240; req.push(w); if (y.mid&&w.need>slack) w.need=slack; }
+  for (let i=legs.length-2;i>=0;i--){ const l=legs[i],n=legs[i+1],L=T.lanes[l.li], lim=T.lanes[n.li].rows[n.tr][2*n.b+1]-req[i].need; while (l.tr+1<L.rows.length && L.rows[l.tr+1][2*l.a]<=lim) l.tr++; }
+  const out=[], ra=pickR(A,fa), re=pickR(E,la), dep0=T.lanes[legs[0].li].rows[legs[0].tr][2*legs[0].b+1];
+  const s0=ra.sec[fa], start=dep0-need.first-s0, a=rideLeg(o,ra.mode,ra,ra.via[fa],start); if (!a||!(s0<INF)) return null; a.arr=start+s0; a.pts=rev(a.pts); a.to=nm(fa); out.push(a);
+  let risk=0;
+  legs.forEach((l,i)=>{
+    const L=T.lanes[l.li], r=L.rows[l.tr], ln=N.lines[N.pl[L.p]];
+    if (i){ const x=legs[i-1], arr=T.lanes[x.li].rows[x.tr][2*x.a], dep=r[2*l.b+1], w=req[i-1], slack=dep-arr;
+      if (l.mid){ const p=provider(o,'scooter',arr,l.mid.sec,l.mid.m); if(!p) return risk=99; const dur=l.mid.sec+160; out.push({t:'ride',mode:'scooter',dep:arr,arr:Math.min(dep,arr+dur),ride:l.mid.sec,m:l.mid.m,pts:rev(l.mid.pts),prov:p.name,cost:p.cost,shut:p.shut,mid:true,from:nm(x.to),to:nm(l.from)}); }
+      else { const nn=w.n/o.walkScale, rn=Math.min(w.r*o.run,nn), stay=x.to===l.from&&T.lanes[x.li].kind===L.kind&&N.pl[T.lanes[x.li].p]===N.pl[L.p]&&slack<=240;
+        const lv=stay||x.to===l.from?0:slack>=nn+o.buffer?0:slack>=nn?1:slack>=rn?2:3; risk=Math.max(risk,lv);
+        out.push({t:'change',dep:arr,arr:dep,slack,walk:Math.round(nn),run:Math.round(rn),lv,stay,at:nm(x.to),to:nm(l.from),same:N.sst[x.to]===N.sst[l.from],key:pairKey(x.to,l.from),pa:N.plat[x.to],pb:N.plat[l.from],fs:x.to,ts:l.from,bdep:dep}); } }
+    const pts=[]; for (let k=l.b;k<=l.a;k++) pts.push(N.sx[L.stops[k]],N.sy[L.stops[k]]);
+    out.push({t:'pt',line:ln[0],kind:ln[1],head:N.heads[N.ph[L.p]],dep:r[2*l.b+1],arr:r[2*l.a],from:nm(l.from),to:nm(l.to),plat:N.plat[l.from],n:l.a-l.b,stops:Array.from({length:l.a-l.b+1},(_,k)=>[nm(L.stops[l.b+k]),r[2*(l.b+k)+(k<l.a-l.b?1:0)]]),pts,uid:L.ids[l.tr],sid:N.stationIds[N.sst[l.from]],pos:l.b});
+  });
+  if (risk===99) return null;
+  const arrL=out[out.length-1].arr, e=rideLeg(o,re.mode,re,re.via[la],arrL); if (!e||re.sec[la]>=INF) return null; e.arr=arrL+re.sec[la]; e.from=nm(la); out.push(e);
+  const j=finish(o,out,legs.map(l=>T.lanes[l.li].ids[l.tr]+'.'+l.b+'.'+l.a).join('_')+'|'+ra.mode+re.mode+(onb||'')); j.cfg=c; j.risk=risk; j.pen+=[0,3,10,16][risk]; j.score=j.pen+j.arr/60; return j;
+}
+const nm=s=>N.stations[N.sst[s]];
+const TICKET={R:1,S:1,U:1,T:1,B:1,F:1};
+function finish(o,legs,id){
+  const j={id,legs,dep:legs[0].dep,arr:legs[legs.length-1].arr,risk:0,cost:0,rides:0,walk:0,changes:0}; let pt=false, pen=0;
+  for (const l of legs){ if (l.t==='ride'){ j.rides++; j.cost+=l.cost; pen+=l.mode==='own'?1:o.g.ride*(l.mode==='car'?1.5:1); } else if (l.t==='walk') j.walk+=(l.arr-l.dep)/60; else if (l.t==='pt') pt=true; else { j.walk+=l.walk/60; } }
+  j.changes=legs.filter((l,i)=>l.t==='pt'&&!(legs[i-1]&&legs[i-1].stay)).length-1; if (j.changes<0) j.changes=0;
+  if (pt) j.cost+=o.ticket||0; j.pen=pen+j.changes*o.g.change+Math.min(j.walk,45)*o.g.walk+j.cost*o.minPerEuro+(j.arr-j.dep)/60*o.g.dur; j.score=j.pen+j.arr/60; return j;
+}
+const sig=j=>j.legs.filter(l=>l.t==='pt'||l.t==='ride').map(l=>l.t==='pt'?l.line+'>'+l.to:l.mode).join('|');
+function select(L,o,arrBy){
+  // Rennen nur, wenn es gegenüber jeder ruhigeren, ähnlich startenden Route genug bringt
+  L=L.filter(j=>{ if (!j.risk) return true; const min=(j.risk>1?o.sprintMin:2.5)*60; for (const k of L) if (k.risk<j.risk && k.cost<=j.cost+4 && (arrBy ? j.dep-k.dep<min : k.dep>=j.dep-240&&k.arr-j.arr<min)) return false; return true; });
+  L=L.filter(j=>!L.some(k=>k!==j&&k.dep>=j.dep&&k.arr<=j.arr&&k.score<j.score-.01&&k.cost<=j.cost+.01&&k.risk<=j.risk&&k.rides<=j.rides&&k.walk<=j.walk+4));
+  L.sort((a,b)=>a.score-b.score); const seen=new Map(), out=[];
+  for (const j of L){ const s=sig(j); if (seen.has(s)){ const h=seen.get(s); if (h.later.length<3&&j.dep>h.dep&&j.risk<=h.risk) h.later.push(j.dep); continue; } j.later=[]; seen.set(s,j); out.push(j); }
+  // Vielfalt: nicht achtmal dieselbe Idee
+  const top=[], idea=new Map(), key=j=>j.legs.filter(l=>l.t==='ride').map(l=>l.mode).join('+')+'/'+j.legs.filter(l=>l.t==='pt'&&l.kind!=='B').map(l=>l.line.replace(/^S4[12]$/,'Ring')).join();
+  const best=(f)=>out.slice().sort((a,b)=>f(a)-f(b))[0];
+  const must=out.length?[out[0],best(j=>arrBy?-j.dep:j.arr),best(j=>(j.rides||j.risk?1e6:0)+j.score),best(j=>j.cost*100+j.score)]:[];
+  for (const j of [...new Set(must),...out]){ if (top.includes(j)||top.length>=8) continue; const k=key(j), n=idea.get(k)||0; if (n>=1&&!must.includes(j)) continue; if (!must.includes(j)&&j.score>out[0].score+35) continue; idea.set(k,n+1); top.push(j); }
+  if (top.length){ const tag=(j,t)=>(j.tags=j.tags||[]).push(t); tag(must[1],arrBy?'Späteste Abfahrt':'Schnellste'); tag(top.filter(j=>j.risk<2).sort((a,b)=>a.score-b.score)[0]||must[0],'Empfehlung'); if(!must[2].rides&&!must[2].risk) tag(must[2],'Nur ÖPNV'); tag(must[3],'Günstigste'); }
+  return top.sort((a,b)=>a.score-b.score);
+}
+function planB(T,o,j,C,E){ // Was passiert, wenn der knappe Anschluss weg ist?
+  for (const l of j.legs) if (l.t==='change'&&l.lv>0){
+    const seeds=new Float64Array(N.S).fill(INF), put=(s,v)=>{ if(v<seeds[s])seeds[s]=v; }; put(l.fs,l.dep+30); for (let i=N.to[l.fs];i<N.to[l.fs+1];i++) put(N.tt[i],l.dep+N.ta[i]/o.walkScale+10); put(l.ts,l.bdep+1); if (seeds[l.ts]<=l.bdep) seeds[l.ts]=l.bdep+1;
+    for (let s=0;s<N.S;s++) if (seeds[s]<INF&&N.sst[s]===N.sst[l.ts]) seeds[s]=Math.max(seeds[s],l.bdep+1);
+    const res=raptor(T,{seeds,need:o.need.normal,kinds:C[2],egress:(s,a)=>{let x=E.length>1&&anyOpen(o,C[1],a)?E[0].sec[s]:INF; if(!C[2])x=Math.min(x,E[E.length-1].sec[s]); return x;}});
+    if (res.length){ const x=res[res.length-1], g=legsOf(T,res,x)[0], L=T.lanes[g.li]; l.miss={arr:x.arr,line:N.lines[N.pl[L.p]][0],dep:L.rows[g.tr][2*g.b+1],from:nm(g.from)}; }
+  }
+}
+
+/* ---------- Zielführung: aus der fahrenden Bahn heraus weiterrechnen ----------
+   req: date, to, opt, uid (Fahrt), pos (nächster Halt im Muster), now */
+function guide(req){
+  const o=prepare(req.opt), T=timetable(req.date,req.live), Z=req.to; if (Z.node==null) Z.node=nearestNode(Z.x,Z.y); if (!Z.area) Z.area=N.areas[N.sar[nearestStop(Z.x,Z.y)]][0];
+  let L,tr=-1; for (const l of T.lanes){ const i=l.ids.indexOf(req.uid); if (i>=0){L=l;tr=i;break;} } if (!L) return {gone:true,exits:[]};
+  const row=L.rows[tr], W=reach(Z,'walk',o), rides=o.modes.filter(m=>m!=='own').map(m=>reach(Z,m,o)), MPS={scooter:4.3,share:4.4,moped:6.5,car:7}, pen=(m,sec,a)=>{ if(m==='walk')return 0; const v=Math.max(60,sec-OVER[m][0]-OVER[m][1]), p=provider(o,m,a,v,v*MPS[m]); return p?o.g.ride*(m==='car'?90:60)+p.cost*o.minPerEuro*60:INF; };
+  const pick=(s,a)=>{ let b=W.sec[s],R=W,v=b; for (const r of rides) if (r.sec[s]<v){ const w=r.sec[s]+pen(r.mode,r.sec[s],a); if (w<v){ v=w;b=r.sec[s];R=r; } } return {sec:b,R,v}; };
+  const exits=[]; let goal=INF;
+  for (let k=Math.max(req.pos,1);k<L.n;k++){
+    if (!(L.fl[k]&2)) continue; const s=L.stops[k], a=row[2*k]; if (a<req.now-60) continue; if (a>goal+300) break;
+    let best=null;
+    const consider=(arr,score,first,last,lv,legs)=>{ if (!best||score<best.score-30) best={arr,score,first,last,lv,legs}; };
+    const d=pick(s,a); if (d.sec<INF) consider(a+d.sec,a+d.v,null,d.R.mode,0,[]);
+    for (const tier of o.sprint?['normal','sprint']:['normal']){
+      const need=o.need[tier], seeds=new Float64Array(N.S).fill(INF); seeds[s]=a+need.same; for (let i=N.to[s];i<N.to[s+1];i++) seeds[N.tt[i]]=Math.min(seeds[N.tt[i]],a+need(i));
+      const res=raptor(T,{seeds,need,egress:(x,t)=>pick(x,t).v,maxK:4,bound:best?best.score+1:INF});
+      for (const x of res){ const g=legsOf(T,res,x), f=g[0], FL=T.lanes[f.li]; if (FL.ids[f.tr]===req.uid) continue;
+        const w=walkBetween(s,f.from), dep=FL.rows[f.tr][2*f.b+1], slack=dep-a, nn=w.n/o.walkScale, lv=s===f.from?0:slack>=nn+o.buffer?0:slack>=nn?1:slack>=w.r*o.run?2:3, e=pick(x.s,x.arr), at=T.lanes[g[g.length-1].li].rows[g[g.length-1].tr][2*g[g.length-1].a];
+        consider(at+pick(x.s,at).sec, x.arr+x.k*o.g.change*60+[0,120,o.sprintMin*60,o.sprintMin*60+240][lv], {line:N.lines[N.pl[FL.p]][0],kind:FL.kind,dep,slack,walk:Math.round(nn),run:Math.round(w.r*o.run),plat:N.plat[f.from],at:nm(f.from),head:N.heads[N.ph[FL.p]],uid:FL.ids[f.tr],pos:f.b,sid:N.stationIds[N.sst[f.from]]}, e.R.mode, lv,
+          g.map(y=>{const Y=T.lanes[y.li];return {line:N.lines[N.pl[Y.p]][0],kind:Y.kind,from:nm(y.from),to:nm(y.to),dep:Y.rows[y.tr][2*y.b+1],arr:Y.rows[y.tr][2*y.a]};})); }
+    }
+    if (best){ goal=Math.min(goal,best.score); exits.push({k,stop:nm(s),sid:N.stationIds[N.sst[s]],at:a,x:N.sx[s],y:N.sy[s],...best}); }
+  }
+  let b=null; for (const e of exits) if (!b||e.score<b.score-60) b=e;
+  const next=[]; for (let k=0;k<L.n;k++) next.push([nm(L.stops[k]),row[2*k],N.sx[L.stops[k]],N.sy[L.stops[k]]]);
+  return {exits,best:b?b.k:null,line:N.lines[N.pl[L.p]][0],kind:L.kind,head:N.heads[N.ph[L.p]],stops:next};
+}
+/* Welche Fahrten halten gerade hier? (für „Ich sitze in …“) */
+function boardable(req){ const T=timetable(req.date,req.live), out=[]; for (let s=0;s<N.S;s++) if (nm(s)===req.stop) for (let i=0;i<T.at[s].length;i+=2){ const L=T.lanes[T.at[s][i]],k=T.at[s][i+1]; if (k===L.n-1) continue; L.rows.forEach((r,t)=>{ const d=r[2*k+1]; if (d>=req.now-420&&d<=req.now+720) out.push({uid:L.ids[t],pos:k+1,dep:d,line:N.lines[N.pl[L.p]][0],kind:L.kind,head:N.heads[N.ph[L.p]],plat:N.plat[s]}); }); } return out.sort((a,b)=>a.dep-b.dep).slice(0,30); }
+
+/* ---------- Echtzeit zuordnen ---------- */
+const lname=s=>String(s||'').toLowerCase().replace(/bus|tram|str|\s/g,'');
+const words=s=>new Set(String(s||'').toLowerCase().replace(/\(.*?\)|s\+u|[^a-zäöüß0-9 ]/g,' ').split(/\s+/).filter(w=>w.length>2&&w!=='berlin'));
+/* stations: [{id, from, to, deps:[{line,dir,plan,when,cancelled,plat,rem}]}] Zeiten in s seit Mitternacht */
+function applyLive(date, stations, prev){
+  const T=timetable(date,null), trips=new Map(prev?prev.trips:[]), info=new Map(prev?prev.info:[]), stat={deps:0,hit:0};
+  if (!N.dhx){ N.dhx=new Map(); N.dhid.forEach((d,i)=>N.dhx.set('de:'+d,i)); }
+  for (const S of stations){
+    const own=new Set(); for (let s=0;s<N.S;s++) if (N.stationIds[N.sst[s]]===S.id) own.add(s);
+    const all=new Set(own); for (const e of S.deps) if (N.dhx.has(e.dh)) all.add(N.dhx.get(e.dh));      // Live-Dienst liefert auch Nachbarhalte
+    const taken=new Set(), done=new Set(), plan=[], cand=[];
+    for (const s of all) for (let i=0;i<T.at[s].length;i+=2){ const L=T.lanes[T.at[s][i]],k=T.at[s][i+1]; if(!(L.fl[k]&1)||k===L.n-1) continue; L.rows.forEach((r,ti)=>{ const d=r[2*k+1]; if (d>=S.from-240&&d<=S.to+240) plan.push({uid:L.ids[ti],k,d,own:own.has(s),line:N.lines[N.pl[L.p]][0],kind:L.kind,head:words(N.heads[N.ph[L.p]]+' '+nm(L.stops[L.n-1])),plat:N.plat[s],dh:'de:'+N.dhid[s]}); }); }
+    const liveKinds={}, byLine=new Map(); for (const p of plan){ const n=lname(p.line); if(!byLine.has(n)) byLine.set(n,[]); byLine.get(n).push(p); }
+    // Sollzeiten weichen ab: der Dienst rundet auf Minuten ab, bei Regionalzügen nennt er teils die Ankunft
+    for (const e of S.deps){ const w=words(e.dir); for (const p of byLine.get(lname(e.line))||[]){ const dt=p.d-e.plan, x=e.dh&&e.dh===p.dh; if (x?dt<-60||dt>240:Math.abs(dt-20)>60) continue; let sc=(x?8:0)-Math.abs(dt-20)/30; for (const q of w) if (p.head.has(q)) sc+=2; if (!x&&p.plat&&e.plat&&p.plat===String(e.plat)) sc+=2; if (x||sc>0) cand.push([sc,e,p]); } }
+    cand.sort((a,b)=>b[0]-a[0]);
+    for (const [,e,b] of cand){ if (done.has(e)||taken.has(b)) continue; done.add(e); taken.add(b);
+      const d=e.when==null?null:Math.abs(b.d-e.plan)<60?e.when-e.plan:e.when-b.d, k=liveKinds[b.kind]=liveKinds[b.kind]||[0,0]; k[0]++; if (d!==null||e.cancelled) k[1]++;
+      const t=trips.get(b.uid)||{delay:[],cancel:false}; t.cancel=!!e.cancelled; if (d!==null&&!e.cancelled){ t.delay=t.delay.filter(x=>x[0]!==b.k); t.delay.push([b.k,d]); t.delay.sort((x,y)=>x[0]-y[0]); } trips.set(b.uid,t);
+      info.set(b.uid,{s:e.cancelled?'cancel':d===null?'nodata':'live',delay:d,rem:e.rem||[],line:b.line,plan:b.d,at:S.id}); b.i=info.get(b.uid);
+    }
+    stat.deps+=S.deps.length; stat.hit+=done.size;
+    // Auffälligkeiten: fehlt in der Live-Liste / hat als einzige keine Live-Daten
+    for (const p of plan){ const k=liveKinds[p.kind]; if (p.i&&p.i.s==='nodata') p.i.odd=!!k&&k[0]>=3&&k[1]/k[0]>=.5; else if (p.own&&!taken.has(p)&&!info.has(p.uid)&&k&&k[0]>=2&&!T.approx&&p.d>S.from+120&&p.d<S.to-240) info.set(p.uid,{s:'missing',odd:true,line:p.line,plan:p.d,at:S.id,rem:[]}); }
+  }
+  return {v:(prev?prev.v:0)+1,trips,info,stat};
+}
+
+/* ---------- Suche nach Adressen, Halten, Orten ---------- */
+const norm=s=>s.toLowerCase().replace(/ß/g,'ss').replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/[éè]/g,'e').replace(/str\.?(?=\s|$|\d)/g,'strasse').replace(/[^a-z0-9]+/g,' ').trim();
+let SI=[];
+function buildSearch(){
+  SI=[]; const seen=new Map();
+  AD.street.forEach((s,i)=>SI.push({k:'a',n:norm(s),i}));
+  const cx=new Map(); for (let s=0;s<N.S;s++){ const t=N.sst[s]; let c=cx.get(t); if(!c)cx.set(t,c=[0,0,0,0,s]); c[0]+=N.sx[s];c[1]+=N.sy[s];c[2]++;c[3]|=N.sk[s]; }
+  N.stations.forEach((s,i)=>{ const c=cx.get(i), n=norm(s.replace(/^S\+U |^[SU] /,'').replace(/ Bhf$/,'')); if (seen.has(n+c[3])) return; seen.set(n+c[3],1); SI.push({k:'s',n,i,x:c[0]/c[2],y:c[1]/c[2],kinds:c[3],stop:c[4]}); });
+  if (PO) PO.names.forEach((s,i)=>SI.push({k:'p',n:norm(s),i}));
+}
+const SOFT={}; for (const g of ['aeiouy','bpvwf','dt','gkcq','szx','mn']) for (const a of g) for (const b of g) SOFT[a+b]=.45;
+/* Editierabstand mit weichen Ersetzungen (Hör-/Diktierfehler); pre: Suchtext darf Anfang des Namens sein */
+let e0=new Float32Array(80),e1=new Float32Array(80);
+function edit(a,b,pre,max){ const n=Math.min(b.length,78); for(let j=0;j<=n;j++)e0[j]=j*.9;
+  for (let i=1;i<=a.length;i++){ e1[0]=i*.9; let m=e1[0]; const c=a[i-1]; for (let j=1;j<=n;j++){ const d=b[j-1], s=c===d?0:SOFT[c+d]||1; let v=e0[j-1]+s; if(e0[j]+.9<v)v=e0[j]+.9; if(e1[j-1]+.9<v)v=e1[j-1]+.9; e1[j]=v; if(v<m)m=v; } if(m>max) return 99; const t=e0;e0=e1;e1=t; }
+  if (!pre) return e0[n]; let m=99; for(let j=0;j<=n;j++) if(e0[j]+(n-j)*.02<m)m=e0[j]+(n-j)*.02; return m; }
+function suggest(q){
+  const parts=q.split(/,| in (?=[A-ZÄÖÜ])/), zip=(q.match(/\b1\d{4}\b/)||[])[0], rest=norm(parts.slice(1).join(' ')); let main=parts[0].replace(/\b\d{5}\b.*/,'').trim();
+  let hn=null; const h=main.match(/^(.*?\D)\s*(\d+\s?[a-zA-Z]?)$/); if (h&&!/^str(aße|asse|\.)? des$/i.test(h[1].trim())){ hn=h[2].replace(/\s/g,'').toLowerCase(); main=h[1]; }
+  const a=norm(main.replace(/^\s*(S\+U|S-Bahnhof|U-Bahnhof|S-Bhf|U-Bhf|Bahnhof|[SU](?=\s))\s*/i,'')), isSt=/^\s*(S\+U|S-B|U-B|Bahnhof|[SU]\s)/i.test(main); if (a.length<2) return [];
+  const R=[], max=Math.max(1,a.length*.27); let hits=0; for (const e of SI) if (e.n.startsWith(a)||e.n.includes(' '+a)) hits++;
+  for (const e of SI){ let s;
+    if (e.n===a) s=0; else if (e.n.startsWith(a)) s=.25+(e.n.length-a.length)*.01; else { const p=e.n.indexOf(' '+a); if (p>=0) s=.7+(e.n.length-a.length)*.01; else { if (a.length<4||hits>5) continue; const d=edit(a,e.n,true,max); if (d>max) continue; s=.9+d; } }
+    if (e.k==='s') s-=(e.kinds&7?.6:.05)+(isSt?.6:0)-(hn?1.2:0); else if (e.k==='a'){ if (isSt) s+=.6; if (zip) s+=AD.zip[e.i]===zip?-.8:.5; const ar=AD.areas[AD.area[e.i]]; if (!ar[1]) s+=.4; if (rest&&rest.split(' ').some(w=>w.length>3&&w!=='berlin'&&norm(ar[0]).includes(w))) s-=.6; }
+    else s+=.35+(hn?1:0);
+    R.push([s,e]); }
+  R.sort((x,y)=>x[0]-y[0]||x[1].n.length-y[1].n.length); const out=[];
+  for (const [,e] of R.slice(0,7).filter(x=>x[0]<R[0][0]+1.1)){
+    if (e.k==='s') out.push({type:'stop',name:N.stations[e.i],sub:'Haltestelle · '+N.areas[N.sar[e.stop]][0],kinds:KIND.filter((_,i)=>e.kinds>>i&1).join(''),x:e.x,y:e.y,area:N.areas[N.sar[e.stop]][0]});
+    else if (e.k==='p') out.push({type:'poi',name:PO.names[e.i],sub:PO.sub[PO.c[e.i]],x:PO.x[e.i],y:PO.y[e.i]});
+    else { const i=e.i,o=AD.o[i],nums=AD.num[i].split(','); let k=hn?nums.indexOf(hn):-1, ex=k>=0; if (k<0&&hn){ let bd=INF; nums.forEach((z,j)=>{const d=Math.abs(parseInt(z)-parseInt(hn));if(d<bd){bd=d;k=j;}}); } if (k<0) k=nums.length>>1;
+      out.push({type:'addr',name:AD.street[i]+(hn?' '+(ex?hn:nums[k]):''),sub:`${AD.zip[i]} ${AD.areas[AD.area[i]][0]}`+(hn&&!ex?` · Nr. ${hn} unbekannt, nächste genommen`:hn?'':' · Hausnummer ergänzen'),x:AD.x[o+k],y:AD.y[o+k],area:AD.areas[AD.area[i]][0],part:!hn}); } }
+  return out;
+}
+function mapData(){ // Hintergrundkarte: Wasser, Grün, Hauptstraßen, Bahn
+  const seg=[]; for (let i=0;i<G.el.length;i++) if (G.ec[i]>=5) seg.push(G.nx[G.a[i]],G.ny[G.a[i]],G.nx[G.b[i]],G.ny[G.b[i]]);
+  const small=[]; for (let i=0;i<G.el.length;i++) if (G.ec[i]===4) small.push(G.nx[G.a[i]],G.ny[G.a[i]],G.nx[G.b[i]],G.ny[G.b[i]]);
+  return {wn:G.wn.slice(),wx:G.wx.slice(),wy:G.wy.slice(),gn:G.gn.slice(),gx:G.gx.slice(),gy:G.gy.slice(),seg:new Uint16Array(seg),small:new Uint16Array(small)};
+}
+function locate(la,lo){ const x=qx(lo),y=qy(la); if (x<0||y<0||x>65535||y>65535) return null; return {type:'geo',name:'Mein Standort',sub:'',x,y,area:N.areas[N.sar[nearestStop(x,y)]][0]}; }
+
+const API={load,search,suggest,applyLive,guide,boardable,mapData,locate};
+if (typeof module!=='undefined'&&module.exports) module.exports={...API,_:{lon,lat,get N(){return N},timetable,serviceDay,dayType,easter,provider,open}};
+else { let LIVE=null; onmessage=async e=>{ const {id,fn,args}=e.data; try { let r;
+    if (['search','guide','boardable'].includes(fn)) r=await API[fn]({...args[0],live:LIVE&&LIVE.date===args[0].date?LIVE:null});
+    else if (fn==='applyLive'){ LIVE={...applyLive(args[0],args[1],LIVE&&LIVE.date===args[0]?LIVE:null),date:args[0]}; r={info:[...LIVE.info]}; }
+    else if (fn==='resetLive'){ LIVE=null; r=1; }
+    else r=API[fn](...args); postMessage({id,r}); } catch(x){ postMessage({id,err:String(x&&x.stack||x)}); } }; }

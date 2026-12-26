@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8">
+<title>Umsteiger</title>
+<meta name="claude:search" content="Routenplaner für Bus und Bahn in Berlin, gemacht fürs Handy. Kombiniert Bahnen mit E-Scooter, Carsharing, E-Moped und eigenem Rad, zeigt knappe Umstiege mit Gehzeit und Sprintzeit und rechnet unterwegs für jede kommende Station weiter. Gelber Kopf, farbige Linienbalken, Karte. Auch: ÖPNV-App, Fahrplanauskunft, Verbindungssuche, Journey Planner.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f7d417">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg"><link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;700;800&display=swap">
+<link rel="stylesheet" href="app.css"></head><body>
+<main id="home">
+  <header>
+    <div class="top"><h1>Umsteiger</h1><button id="btnSet" class="ico" aria-label="Einstellungen"></button></div>
+    <div class="fields">
+      <button id="fFrom" class="field"><small>Von</small><b></b></button>
+      <button id="fTo" class="field"><small>Nach</small><b></b></button>
+      <button id="swap" class="ico" aria-label="Start und Ziel tauschen"></button>
+    </div>
+    <div class="row"><button id="when" class="pill"></button><div id="modes" class="modes" role="group" aria-label="Verkehrsmittel"></div></div>
+    <div id="timebox" hidden><div class="seg" id="arrdep"><button data-v="now">Jetzt</button><button data-v="dep">Abfahrt</button><button data-v="arr">Ankunft</button></div><input type="datetime-local" id="dt" aria-label="Datum und Uhrzeit"></div>
+    <div id="goals" class="goals" role="group" aria-label="Reiseziel"></div>
+  </header>
+  <div id="note"></div>
+  <section id="list" aria-live="polite"><p class="load">Fahrplan wird geladen …</p></section>
+</main>
+<section id="pick" class="sheet" hidden><div class="bar"><button class="ico back" aria-label="Zurück"></button><input id="q" type="search" autocomplete="off" autocapitalize="words" placeholder="Adresse, Haltestelle oder Ort"></div><div id="sug"></div></section>
+<section id="detail" class="sheet" hidden><div class="bar"><button class="ico back" aria-label="Zurück"></button><h2 id="dTitle"></h2><button id="go" class="cta">Begleiten</button></div><canvas id="map" aria-label="Karte der Route"></canvas><div id="legs"></div></section>
+<section id="guide" class="sheet" hidden><div class="bar"><button class="ico back" aria-label="Begleitung beenden"></button><h2 id="gTitle">Begleitung</h2><span id="gClock"></span></div><div id="gBody"></div></section>
+<section id="settings" class="sheet" hidden><div class="bar"><button class="ico back" aria-label="Zurück"></button><h2>Einstellungen</h2></div><div id="setBody"></div></section>
+<script src="app.js"></script>
+</body></html>

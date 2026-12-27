@@ -10,4 +10,4 @@ Live-Daten: `v6.vbb.transport.rest`, bei Verzögerung zusätzlich `v6.bvg.transp
 
 Die Geschäftsgebiete von Dott und Nextbike kommen über Transitous (`/api/v1/rentals`). Für Lime, Bolt, Miles und Emmy gibt es in Berlin keine offene Quelle, dort gelten Ortsteil-Listen aus den Einstellungen.
 
-Tests: `test/fahrt.js` simuliert eine Fahrt mit GPS, Tunnel, Verspätung und verpasstem Ausstieg, `test/gebiet.js` prüft Geschäftsgebiete, `test/ausfall.js` ausgefallene Live-Dienste, `test/fahrzeuge.js` den Umschalter, `test/menue.js` Einstellungen, Orte und Standort.
+Tests: `test/fahrt.js` simuliert eine Fahrt mit GPS, Tunnel, Verspätung und verpasstem Ausstieg, `test/gebiet.js` prüft Geschäftsgebiete, `test/ausfall.js` ausgefallene Live-Dienste, `test/fahrzeuge.js` den Umschalter, `test/balken.js` die Minuten in den Balken, `test/menue.js` Einstellungen, Orte und Standort.

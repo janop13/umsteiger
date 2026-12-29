@@ -1,5 +1,5 @@
 // Offline-Betrieb: Programm zuerst aus dem Netz (sonst Cache), Fahrplandaten zuerst aus dem Cache und im Hintergrund auffrischen
-const C='umsteiger-6';
+const C='umsteiger-7';
 self.addEventListener('install',()=>self.skipWaiting());
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x.startsWith('umsteiger-')&&x!==C&&x!=='umsteiger-zonen').map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{ const u=new URL(e.request.url); if (e.request.method!=='GET'||/transport\.rest$|transitous\.org$/.test(u.hostname)) return;

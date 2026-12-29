@@ -93,7 +93,7 @@ function stopMask(p){ // Halte im Gebiet
   return m; }
 /* Zeit von/zu jedem Halt für einen Endpunkt und ein Verkehrsmittel */
 function reach(pt, mode, o, back){ // back: Weg endet am Punkt (Halt → Ziel)
-  const key=[pt.node,mode,OVER.scooter[0],o.walkScale,o.max[mode],o.zoneKey,back?1:0,pt.x,pt.y].join('|'); let r=cache.get(key); if (r) return r;
+  const key=[pt.node,mode,OVER[mode],o.walkScale,o.max[mode],o.zoneKey,back?1:0,pt.x,pt.y].join('|'); let r=cache.get(key); if (r) return r;
   const walk=mode==='walk', d=dijkstra([[pt.node,0]],mode,walk?o.walkScale:1,o.max[mode]), sec=new Float32Array(N.S).fill(INF), via=new Int32Array(N.S).fill(-1);
   const [a,b]=walk?[0,0]:OVER[mode], ps=walk||mode==='own'?null:o.providers.filter(p=>p.on&&p.mode===mode&&zoneOf(p,pt)).map(p=>stopMask(p));
   if (!ps || ps.length) for (let s=0;s<N.S;s++){
@@ -211,11 +211,11 @@ const walkBetween=(a,b)=>{ if(a===b) return {n:0,r:0}; for (let i=N.to[a];i<N.to
 const GOALS={
   fast:    {walk:.2, change:1.5,ride:1, dur:.1, buffer:30, sprintMin:5, sprint:true},
   balanced:{walk:.35,change:3,  ride:2, dur:.15,buffer:60, sprintMin:8, sprint:true},
-  relaxed: {walk:.1, change:7,  ride:6, dur:.1, buffer:180,sprint:false},
+  relaxed: {walk:.1, change:10, ride:10, dur:.1, buffer:180,sprint:false},
   stroll:  {walk:-.75,change:4, ride:14,dur:0,  buffer:120,sprint:false,maxWalk:2700} };
 function prepare(opt){
   const g=GOALS[opt.goal]||GOALS.balanced, o={...opt,g,buffer:Math.max(g.buffer,opt.buffer||0),sprint:opt.sprint&&g.sprint,sprintMin:Math.max(2,(opt.sprintMin||8)+(g.sprintMin||8)-8)};
-  OVER.scooter[0]=OVER.share[0]=60*(opt.find||3);
+  OVER.scooter[0]=OVER.share[0]=60*(opt.find||3); OVER.moped[0]=60*(opt.findMoped||4); OVER.car[0]=60*(opt.findCar||5); OVER.car[1]=60*(opt.park||4);
   if (g.maxWalk) o.max={...opt.max,walk:Math.max(opt.max.walk,g.maxWalk)};
   o.zoneKey=ZN.v+JSON.stringify([o.providers.map(p=>[p.name,p.on,p.mode,p.feed,p.area])]);
   N.tb.set(N.tb0); const ov=opt.overrides||{};
@@ -285,7 +285,7 @@ function rideLeg(o,mode,r,node,start,A,B){ // Weg Endpunkt↔Knoten, pts: vom Kn
   const t=tracePath(r.p,node), sec=r.t[node];
   if (mode==='walk') return {t:'walk',dep:start,arr:start+sec,m:t.m,pts:t.pts};
   const p=provider(o,mode,start,sec,t.m,A,B); if (!p) return null; const [a,b]=OVER[mode];
-  return {t:'ride',mode,dep:start,arr:start+sec+a+b,ride:sec,m:t.m,pts:t.pts,prov:p.name,shut:p.shut,end:p.end,exact:p.exact,known:p.known};
+  return {t:'ride',mode,dep:start,arr:start+sec+a+b,ride:sec,a,b,m:t.m,pts:t.pts,prov:p.name,shut:p.shut,end:p.end,exact:p.exact,known:p.known};
 }
 const at=s=>({x:N.sx[s],y:N.sy[s],area:N.areas[N.sar[s]][0]});
 function build(T,o,c,tier,A,E,legs,onb,F,Z,fixed){
@@ -347,8 +347,10 @@ function select(L,o,arrBy){
   const best=(f)=>out.slice().sort((a,b)=>f(a)-f(b))[0];
   const must=out.length?[out[0],best(j=>arrBy?-j.dep:j.arr),best(j=>(j.rides||j.risk?1e6:0)+j.score),best(j=>Math.max(1,parts(j))*1e4+(j.risk?1e6:0)+j.score)]:[];
   for (const j of [...new Set(must),...out]){ if (top.includes(j)||top.length>=8||j===must[3]&&j.score>out[0].score+25) continue; const k=key(j), n=idea.get(k)||0; if (n>=(o.modes.length?1:2)&&!must.includes(j)) continue; if (!must.includes(j)&&j.score>out[0].score+35) continue; idea.set(k,n+1); top.push(j); }
-  if (top.length){ const tag=(j,t)=>(j.tags=j.tags||[]).push(t); tag(must[1],arrBy?'Späteste Abfahrt':'Schnellste'); tag(top.filter(j=>j.risk<2).sort((a,b)=>a.score-b.score)[0]||must[0],'Empfehlung'); if(!must[2].rides&&!must[2].risk) tag(must[2],'Nur ÖPNV'); if (top.includes(must[3])&&parts(must[3])<parts(top[0])) tag(must[3],'Am einfachsten'); }
-  return top.sort((a,b)=>a.score-b.score);
+  if (top.length){ const tag=(j,t)=>(j.tags=j.tags||[]).push(t); tag(must[1],arrBy?'Späteste Abfahrt':'Schnellste'); if(o.goal==='balanced'||!o.goal) tag(top.filter(j=>j.risk<2).sort((a,b)=>a.score-b.score)[0]||must[0],'Empfehlung'); if(!must[2].rides&&!must[2].risk) tag(must[2],'Nur ÖPNV'); if (top.includes(must[3])&&parts(must[3])<parts(top[0])) tag(must[3],'Am einfachsten'); }
+  // Vorlieben sind feste Regeln: fast = früheste Ankunft, stroll = meister Fußweg, solange höchstens 20 min später; sonst nach Punkten
+  const zeit=j=>arrBy?-j.dep:j.arr, first=Math.min(...top.map(zeit)), rank=o.goal==='fast'?j=>zeit(j)/60+(j.risk>1?5:0)+j.score*.001:o.goal==='stroll'?j=>zeit(j)<=first+1200?-j.walk:1e4+j.score:j=>j.score;
+  return top.sort((a,b)=>rank(a)-rank(b));
 }
 function planB(T,o,j,C,E){ // Was passiert, wenn der knappe Anschluss weg ist?
   for (const l of j.legs) if (l.t==='change'&&l.lv>0){

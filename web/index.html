@@ -9,23 +9,27 @@
 <link rel="stylesheet" href="app.css"></head><body>
 <main id="home">
   <header>
-    <div class="top"><h1>Wohin?</h1><span class="tools"><button id="clear" class="ico" aria-label="Neue Suche" hidden></button><button id="btnSet" class="ico" aria-label="Einstellungen"></button></span></div>
-    <div class="fields">
+    <div class="top"><h1>Wohin?</h1></div>
+    <div class="kopf"><button id="clear" class="ico" aria-label="Neue Suche" hidden></button><div class="fields">
       <button id="fFrom" class="field"><small>Von</small><b></b></button>
       <button id="fTo" class="field"><small>Nach</small><b></b></button>
       <button id="swap" class="ico" aria-label="Start und Ziel tauschen"></button>
-    </div>
-    <div class="seg wide" id="only" role="group" aria-label="Womit"><button data-o="true">Nur ÖPNV + zu Fuß</button><button data-o="false">Mit Fahrzeugen</button></div>
-    <div class="row"><button id="when" class="pill"></button><div id="modes" class="modes" role="group" aria-label="Verkehrsmittel"></div></div>
+    </div></div>
+    <div class="row"><button id="when" class="pill" aria-expanded="false"></button><div class="seg" id="only" role="group" aria-label="Womit"><button data-o="true">Nur ÖPNV</button><button data-o="false">+ Fahrzeuge</button></div><button id="btnFz" class="ico" aria-label="Fahrzeuge auswählen" aria-expanded="false"></button></div>
+    <div id="modes" class="modes" role="group" aria-label="Fahrzeuge" hidden></div>
     <div id="timebox" hidden><div class="seg" id="arrdep"><button data-v="now">Jetzt</button><button data-v="dep">Abfahrt</button><button data-v="arr">Ankunft</button></div><input type="datetime-local" id="dt" aria-label="Datum und Uhrzeit"></div>
   </header>
+  <div id="ziel" hidden></div>
   <div id="note"></div>
   <section id="list" aria-live="polite"><p class="load">Fahrplan wird geladen …</p></section>
 </main>
 <section id="pick" class="sheet" hidden><div class="bar"><button class="ico back" aria-label="Zurück"></button><input id="q" type="search" autocomplete="off" autocapitalize="words" placeholder="Adresse, Haltestelle oder Ort"></div><div id="sug"></div></section>
 <section id="detail" class="sheet" hidden><div class="bar"><button class="ico back" aria-label="Zurück"></button><h2 id="dTitle"></h2><button id="go" class="cta">Begleiten</button></div><canvas id="map" aria-label="Karte der Route"></canvas><div id="dTop"></div><div id="legs"></div></section>
 <section id="guide" class="sheet" hidden><div class="bar"><button class="ico back" aria-label="Begleitung beenden"></button><h2 id="gTitle">Begleitung</h2><span id="gClock"></span></div><div id="gHero"></div><div id="gMap"></div><div id="gBody"></div></section>
-<section id="meet" class="sheet" hidden><div class="bar"><button class="ico back" aria-label="Zurück"></button><h2>Treffpunkt</h2></div><div id="mBody"></div></section>
-<section id="settings" class="sheet" hidden><div class="bar"><button class="ico back" aria-label="Zurück"></button><h2 id="setTitle">Einstellungen</h2></div><div id="setBody"></div></section>
+<section id="dep" class="sheet tab" hidden><div class="bar"><h2>Abfahrten</h2></div><div id="near"></div></section>
+<section id="saved" class="sheet tab" hidden><div class="bar"><h2>Gemerkt</h2></div><div id="svBody"></div></section>
+<section id="meet" class="sheet tab" hidden><div class="bar"><h2>Treffpunkt</h2></div><div id="mBody"></div></section>
+<section id="settings" class="sheet tab" hidden><div class="bar"><button class="ico back" aria-label="Zurück"></button><h2 id="setTitle">Einstellungen</h2></div><div id="setBody"></div></section>
+<nav id="tabs" aria-label="Bereiche"></nav>
 <script src="app.js"></script>
 </body></html>

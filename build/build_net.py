@@ -54,15 +54,17 @@ for r in DR('pathways.txt'):
         PW[a].append((b,t,t*FP[m]))
         if r['is_bidirectional']=='1': PW[b].append((a,t,t*FP[m]))
 lt={k:st[k]['location_type'] for k in inb}
-def inside(src,wi):
-    d={src:0};h=[(0,src)];
+def inside(src,wi,via=None): # via: letzter Punkt, der noch auf dem Bahnsteig src liegt (Treppe, Aufzug)
+    d={src:0};h=[(0,src)]
     while h:
         x,u=heapq.heappop(h)
         if x>d[u] or x>900: continue
         if u!=src and lt[u]=='2': continue            # Ausgang = Straße, nicht hindurch
         for e in PW.get(u,()):
             y=x+e[wi]
-            if y<d.get(e[0],1e9): d[e[0]]=y;heapq.heappush(h,(y,e[0]))
+            if y<d.get(e[0],1e9):
+                d[e[0]]=y;heapq.heappush(h,(y,e[0]))
+                if via is not None: via[e[0]]=e[0] if u==src or via.get(u)==u and onplat(src,e[0]) else via[u]
     return d
 C=pickle.load(open(CACHE,'rb'));P=C['P'];adj=[[] for _ in P]
 for a,b,l,c in C['E']:
@@ -72,42 +74,62 @@ xy=lambda s:np.array([float(st[s]['stop_lon'])*MX,float(st[s]['stop_lat'])*MY])
 kinds=collections.defaultdict(set)
 for (rr,_,seq,_) in pat:
     for s in seq: kinds[s].add(rr[1])
+import json,math
+PLAT=[(a*MX,b*MY,c*MX,d*MY) for a,b,c,d in json.load(open(__file__.rsplit('/',1)[0]+'/bahnsteige.json'))]; AX={}
+def axis(s): # Bahnsteig-Umriss zum Gleis: Mitte, Richtung, halbe Länge
+    if s not in AX:
+        x,y=xy(s); best=None
+        for a,b,c,d in PLAT:
+            if abs(a-x)>420 or abs(b-y)>420: continue
+            L=math.hypot(c-a,d-b); u,v=(c-a)/L,(d-b)/L; t=(x-a)*u+(y-b)*v; o=abs((y-b)*u-(x-a)*v)
+            if -30<t<L+30 and o<14 and (best is None or o<best[0]): best=(o,(a+c)/2,(b+d)/2,u,v,L/2)
+        AX[s]=best and best[1:]
+    return AX[s]
+def onplat(s,e,lvl=True):
+    A=axis(s)
+    if not A: return False
+    x,y=xy(e); t=(x-A[0])*A[2]+(y-A[1])*A[3]; o=abs((y-A[1])*A[2]-(x-A[0])*A[3]); return (not lvl or st[e]['level_id']==st[s]['level_id']) and abs(t)<A[4]+15 and o<20
+def spot(s,e): # Lage auf dem Bahnsteig als Vektor in Fahrtachse, 100 = Bahnsteigende; (0,0) = unbekannt
+    A=axis(s) if kinds[s]&{'S','U','R'} else None
+    if not A or e is None or e==s or not onplat(s,e,False): return (0,0)
+    x,y=xy(e); f=max(-1,min(1,((x-A[0])*A[2]+(y-A[1])*A[3])/A[4])); f=f if abs(f)>.02 else .02
+    return (int(round(128+100*f*A[2])),int(round(128+100*f*A[3])))
 links=[];tr=[];nopw=0;at=collections.defaultdict(list)
 for s in used:
-    a,b=inside(s,1),inside(s,2); L=[]
+    via={};a,b=inside(s,1,via),inside(s,2); L=[]
     for e in a:
         if e!=s and lt[e]=='2':
-            d,j=T.query(xy(e)); L.append((int(road[j]),a[e]+d/WALK,b[e]+d/RUN))
-        elif e in sid and e!=s: tr.append((sid[s],sid[e],a[e],b[e]))
+            d,j=T.query(xy(e)); L.append((int(road[j]),a[e]+d/WALK,b[e]+d/RUN,spot(s,via.get(e))))
+        elif e in sid and e!=s: tr.append((sid[s],sid[e],a[e],b[e],*spot(s,via.get(e))))
     if not L:
         d,j=T.query(xy(s)); x=0
         if kinds[s]&{'S','U','R'}: x=45;nopw+=1
-        L=[(int(road[j]),x+d/WALK,x*.6+d/RUN)]
+        L=[(int(road[j]),x+d/WALK,x*.6+d/RUN,(0,0))]
     best={}
-    for n,u,v in L:
-        if n not in best or u<best[n][0]: best[n]=(u,v)
-    L=sorted((u,n,v) for n,(u,v) in best.items())[:6]
-    for u,n,v in L: links.append((sid[s],n,u,v));at[n].append((sid[s],u,v))
+    for n,u,v,w in L:
+        if n not in best or u<best[n][0]: best[n]=(u,v,w)
+    L=sorted((u,n,v,w) for n,(u,v,w) in best.items())[:6]
+    for u,n,v,w in L: links.append((sid[s],n,u,v,*w));at[n].append((sid[s],u,v))
 print('Bahnsteige ohne VBB-Wegedaten',nopw,'Zugänge',len(links),'Wege im Bahnhof',len(tr))
-ins={(a,b) for a,b,_,_ in tr}; by=collections.defaultdict(list)
-for s,n,u,v in links: by[s].append((n,u,v))
+ins={(x[0],x[1]) for x in tr}; by=collections.defaultdict(list)
+for s,n,u,v,w,z in links: by[s].append((n,u,v,(w,z)))
 MAXD=480
 for s in range(len(used)):
     d={};h=[]
-    for n,u,v in by[s]:
-        if u*WALK<d.get(n,(1e9,))[0]: d[n]=(u*WALK,v*RUN);heapq.heappush(h,(u*WALK,v*RUN,n))
+    for n,u,v,w in by[s]:
+        if u*WALK<d.get(n,(1e9,))[0]: d[n]=(u*WALK,v*RUN,w);heapq.heappush(h,(u*WALK,v*RUN,n))
     res={}
     while h:
         x,z,u=heapq.heappop(h)
         if x>d[u][0]: continue
         for t,a,b in at.get(u,()):
             y=x/WALK+a
-            if t!=s and y<480 and y<res.get(t,(1e9,))[0]: res[t]=(y,z/RUN+b)
+            if t!=s and y<480 and y<res.get(t,(1e9,))[0]: res[t]=(y,z/RUN+b,d[u][2])
         for n,l,c in adj[u]:
             y=x+l*(1.6 if c==0 else 1)
-            if y<MAXD+200 and y<d.get(n,(1e9,))[0]: d[n]=(y,z+l*(1.6 if c==0 else 1));heapq.heappush(h,(y,z+l*(1.6 if c==0 else 1),n))
-    for t,(a,b) in res.items():
-        if (s,t) not in ins: tr.append((s,t,a,b))
+            if y<MAXD+200 and y<d.get(n,(1e9,))[0]: d[n]=(y,z+l*(1.6 if c==0 else 1),d[u][2]);heapq.heappush(h,(y,z+l*(1.6 if c==0 else 1),n))
+    for t,(a,b,w) in res.items():
+        if (s,t) not in ins: tr.append((s,t,a,b,*w))
 tr.sort(); print('Umstiege gesamt',len(tr))
 # --- Ausgabe
 station={};SN=[];SI=[];stat=[];plat=[]
@@ -137,6 +159,8 @@ pack(f'{OUT}/net.bin',{'built':str(today),'from':str(d0),'to':str(d1),'expired':
   pl=u16(pl),ph=u16(ph),pn=np.array(pn,np.uint8 if max(pn)<256 else np.uint16),ps=u16(ps),pf=np.array(pf,np.uint8),pc=u16(pc),pp=u16(pp),prof=u16(prof),
   ts=u16(ts),tv=u16(tv),tp=u16(tp),
   tn=u16(np.bincount(tr[:,0].astype(int),minlength=len(used))),tt=u16(tr[:,1]),ta=u16(tr[:,2].round()),tb=u16(tr[:,3].round()),
-  ln=np.array(np.bincount(links[:,0].astype(int),minlength=len(used)),np.uint8),lk=links[:,1].astype(np.uint32),la=u16(links[:,2].round()),lb=u16(links[:,3].round())))
+  ln=np.array(np.bincount(links[:,0].astype(int),minlength=len(used)),np.uint8),lk=links[:,1].astype(np.uint32),la=u16(links[:,2].round()),lb=u16(links[:,3].round()),
+  tx=tr[:,4].astype(np.uint8),ty=tr[:,5].astype(np.uint8),lx=links[:,4].astype(np.uint8),ly=links[:,5].astype(np.uint8)))
+R3=[i for i,s in enumerate(used) if kinds[s]&{'S','U','R'}];print('Bahnsteige mit Umriss',sum(1 for i in R3 if axis(used[i])),'von',len(R3),'| Wege mit Position',int((tr[:,4]>0).sum()),'Ausgänge',int((links[:,4]>0).sum()),'von',sum(1 for l in links if kinds[used[int(l[0])]]&{'S','U'}))
 for a,b in(('de:11000:900001201::1','de:11000:900001201:1:50'),('de:11000:900001201::2','de:11000:900001201:1:51')):
     print('U9->Ring Westhafen',[(round(x[2]),round(x[3])) for x in tr if x[0]==sid.get(a) and x[1]==sid.get(b)])

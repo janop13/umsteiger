@@ -13,3 +13,6 @@ if w=='addr': pull('addresses','address',['geometry','number','street','postcode
 if w=='seg': pull('transportation','segment',['geometry','subtype','class','subclass','connectors','names','access_restrictions'],'seg',pc.field('subtype')=='road')
 if w=='water': pull('base','water',['geometry','subtype','class','names'],'water')
 if w=='land': pull('base','land_use',['geometry','subtype','class'],'land')
+if w=='place': pull('places','place',['geometry','names','basic_category','confidence','operating_status'],'place')
+if w=='infra': pull('base','infrastructure',['geometry','class'],'infra',pc.field('class')=='platform')
+if w=='luname': pull('base','land_use',['bbox','class','names'],'luname',pc.is_valid(pc.field('names','primary')))

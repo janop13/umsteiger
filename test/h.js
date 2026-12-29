@@ -1,6 +1,6 @@
 const fs=require('fs'),z=require('zlib'),E=require('../web/engine.js'),d=__dirname+'/../web/data/';
 const rd=f=>{const b=z.gunzipSync(fs.readFileSync(d+f));return b.buffer.slice(b.byteOffset,b.byteOffset+b.length)};
-let t=Date.now();const meta=E.load(rd('net.bin'),rd('graph.bin'),rd('addr.bin'),fs.existsSync(d+'places.bin')?rd('places.bin'):null);
+let t=Date.now();const meta=E.load(rd('net.bin'),rd('graph.bin'),rd('addr.bin'));E.loadPlaces(rd('places.bin'));
 const inner='Mitte,Moabit,Hansaviertel,Tiergarten,Wedding,Gesundbrunnen,Friedrichshain,Kreuzberg,Prenzlauer Berg,Weißensee,Pankow,Charlottenburg,Wilmersdorf,Schmargendorf,Halensee,Westend,Steglitz,Schöneberg,Friedenau,Tempelhof,Neukölln,Alt-Treptow,Lichtenberg,Fennpfuhl,Rummelsburg'.split(',');
 const opt=()=>({modes:['scooter','car','moped'],walkScale:1,runScale:1,buffer:60,sprint:true,sprintMin:8,minPerEuro:1.5,ticket:0,max:{walk:1500,scooter:1200,share:1200,own:1500,moped:1800,car:1800},overrides:{},
  providers:[{name:'Lime',mode:'scooter',on:true,base:0,min:.2,km:0},{name:'Bolt Drive',mode:'car',on:true,base:0,min:.17,km:.25,block:[22,6],area:inner},{name:'Miles',mode:'car',on:true,base:1,min:0,km:.98,area:inner},{name:'Emmy',mode:'moped',on:true,base:1,min:.36,km:0,area:inner}]});

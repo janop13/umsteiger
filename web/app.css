@@ -82,5 +82,5 @@ body:not(.leer) .top{display:none}body:not(.leer) .kopf{margin-left:-12px}body:n
 @media(max-width:350px){#ziel button{font-size:13px;padding:0 6px}#only{flex-basis:130px}#only button{font-size:13px;padding:0 2px}.pill{padding:0 11px}}
 #near>p.sub{padding:14px 0 8px}
 .dir{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding:6px 0 4px}.dir button{flex:1 0 auto;display:flex;align-items:center;gap:10px;background:var(--p);border-radius:12px;padding:8px 12px}.dir b,.dir small{display:block;line-height:1.25}.dir small{font-size:13px;color:var(--mut)}
-.mini{display:flex;align-items:baseline;gap:10px;width:100%;padding:12px;margin:8px 0;background:color-mix(in srgb,var(--y) 32%,var(--bg));border-radius:10px}.mini span{margin-left:auto;font-size:14px;font-weight:600}.mini b{font-size:18px}
-#list>.j:first-child{padding-top:10px}.j~.j .t b,.voll~.j .t b{font-size:21px}.j~.j .t span{font-size:18px}
+.w{border-bottom:1px solid var(--line)}.w .j{border:0}.w.pin .j{padding-top:10px}.w:not(.pin) .j .t b{font-size:21px}.w:not(.pin) .j .t span{font-size:18px}
+.auch{display:flex;align-items:center;gap:6px;overflow-x:auto;scrollbar-width:none;margin:-6px -16px 12px;padding-inline:16px;font-size:14px;color:var(--mut)}.auch span{flex:none}.auch button{flex:none;background:var(--p);color:var(--ink);border-radius:10px;padding:0 10px;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}

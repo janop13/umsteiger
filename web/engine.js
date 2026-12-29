@@ -151,6 +151,8 @@ function planRow(uid){ // Soll-Zeiten einer Fahrt ohne Live-Daten
   return {p,n,row,stops:N.ps.subarray(N.po[p],N.po[p]+n),fl:N.pf.subarray(N.po[p],N.po[p]+n)};
 }
 
+/* Linien, die über weite Strecken dasselbe Gleis fahren, zählen als ein Weg */
+const GR=[['Stadtbahn','S3','S5','S7','S75','S9'],['Ring','S41','S42'],['Nord-Süd','S1','S1A','S15','S2','S25','S26'],['Südost','S45','S46','S47','S8','S85']], gruppe=(l,k)=>k==='R'?'Regio':(GR.find(g=>g.includes(l))||[l])[0];
 /* ---------- RAPTOR ---------- */
 const mk=()=>({A:new Float64Array(N.S).fill(INF),B:new Float64Array(N.S).fill(INF),al:new Int32Array(N.S),ai:new Int32Array(N.S),ab:new Int16Array(N.S),ap:new Int16Array(N.S),bf:new Int32Array(N.S).fill(-1)});
 function raptor(T, q){ // q: seeds(B0), need(tier), egress(s,t), kinds, mid, maxK
@@ -161,7 +163,7 @@ function raptor(T, q){ // q: seeds(B0), need(tier), egress(s,t), kinds, mid, max
     for (const s of marked){ const a=T.at[s]; for (let i=0;i<a.length;i+=2){ const l=a[i],x=Q.get(l); if (x===undefined||a[i+1]<x) Q.set(l,a[i+1]); } }
     const hit=[];
     for (const [li,p0] of Q){
-      const L=T.lanes[li]; if (kinds && !kinds.includes(L.kind)) continue;
+      const L=T.lanes[li]; if (kinds && !kinds.includes(L.kind)) continue; if (q.ban && q.ban.has(L.gr??=gruppe(N.lines[N.pl[L.p]][0],L.kind))) continue;
       let tr=-1, bp=0; const n=L.n, rows=L.rows;
       for (let i=p0;i<n;i++){
         const s=L.stops[i];
@@ -243,7 +245,7 @@ async function search(req){
   for (const a of rides) for (const b of rides) if (a!==b && (a==='scooter'||b==='scooter')) cfg.push([a,b]);
   if (own){ cfg.push(['own','walk']); for (const m of rides) cfg.push(['own',m]); cfg.push(['own','own','RSUT']); }
   if (rides.includes('scooter')) cfg.push(['scooter','scooter',null,'scooter']);
-  const J=new Map(), base=[]; let runs=0;
+  const J=new Map(), base=[], ALT=new Map(); let runs=0, ban=null; // ban: Linien, um die herum gerade nach anderen Wegen gesucht wird
   const bound=t=>{ let b=INF; for (const [d,a] of base) if (d>=t&&a<b) b=a; return b<INF?b+1:INF; };
   const reachMin=(pt,m)=>{ const b=pt===Z, w=reach(pt,'walk',o,b); return m==='walk'?[w]:[reach(pt,m,o,b),w]; };
   const RIDE=m=>m!=='walk'&&m!=='own', MPS={scooter:4.3,share:4.4,moped:6.5,car:7}, extra=(m,sec)=>{ // was eine Leihfahrt der Größe sec in gefühlten Sekunden zusätzlich kostet
@@ -255,11 +257,11 @@ async function search(req){
       for (let s=0;s<N.S;s++){ let x=A.length>1&&okA?A[0].sec[s]:INF; if (thrifty&&x<INF&&RIDE(c[0])) x+=extra(c[0],x); if (!onb) x=Math.min(x,A[A.length-1].sec[s]); seeds[s]=x<INF?t+x+need.first:INF; }
       const eg=(s,a)=>{ let x=E.length>1&&(!RIDE(c[1])||anyOpen(o,c[1],a))?E[0].sec[s]:INF; if(!onb)x=Math.min(x,E[E.length-1].sec[s]); return x; };
       const pen=RIDE(c[1])?(s,e)=>e<E[E.length-1].sec[s]?extra(c[1],e):0:null;
-      const q={seeds,need,egress:eg,pen,bound:Math.min(bound(t),cap),kinds:onb,mid:c[3]?{mode:c[3],ms:o.providers.filter(p=>p.on&&p.mode===c[3]).map(stopMask),max:Math.min(900,o.max[c[3]]),walk:o.walkScale}:null}, res=raptor(T,q); runs++;
+      const q={seeds,need,egress:eg,pen,bound:ban?cap:Math.min(bound(t),cap),ban,kinds:onb,mid:c[3]?{mode:c[3],ms:o.providers.filter(p=>p.on&&p.mode===c[3]).map(stopMask),max:Math.min(900,o.max[c[3]]),walk:o.walkScale}:null}, res=raptor(T,q); runs++;
       let next=INF;
-      for (const x of res){ const j=build(T,o,c,tier,A,E,legsOf(T,res,x),onb,F,Z); if (!j) continue; if (j.arr<cap) next=Math.min(next,j.dep); if (c===cfg[0]&&tier==='normal') base.push([j.dep,j.arr]); if (j.dep>=start-1){ const old=J.get(j.id); if(!old||j.score<old.score) J.set(j.id,j); } }
+      for (const x of res){ const j=build(T,o,c,tier,A,E,legsOf(T,res,x),onb,F,Z); if (!j) continue; if (j.arr<cap) next=Math.min(next,j.dep); if (ban){ ALT.set(j.id,j); continue; } if (c===cfg[0]&&tier==='normal') base.push([j.dep,j.arr]); if (j.dep>=start-1){ const old=J.get(j.id); if(!old||j.score<old.score) J.set(j.id,j); } }
       return next; };
-    if (bis!==undefined){ let t=start; for (let i=0;i<14&&t<=bis;i++){ const n=run(t); if (n===INF) break; t=Math.max(t,n)+60; } return; } // Fahrplan: jede Abfahrt im Fenster
+    if (bis!==undefined){ let t=start; for (let i=0;i<14&&t<=bis;i++){ const n=run(t); if (n===INF) break; t=ban?Math.max(t+300,n+60):Math.max(t,n)+60; } return; } // Fahrplan: jede Abfahrt im Fenster
     if (req.arriveBy&&iters>1){ // späteste Abfahrt eingrenzen, die noch rechtzeitig ankommt
       let lo=start, hi=top||req.time-est*.4; const x=run(lo); if (x<INF) lo=Math.max(lo,x);
       while (hi-lo>120){ const m=(lo+hi)/2, n=run(m); if (n<INF) lo=Math.max(m,n); else hi=m; }
@@ -268,9 +270,16 @@ async function search(req){
   };
   const direkt=t=>{ const D=[]; for (const m of ['walk',...o.modes]){ const r=reach(F,m,o); if (r.t[Z.node]<=o.max[m]){ const g=rideLeg(o,m,r,Z.node,t===null?req.time-r.t[Z.node]-600:t,F,Z); if(g){ g.pts=rev(g.pts); D.push(finish(o,[g],m+'direkt')); } } } return D; };
   let w0=t0; const kk=c=>c[0]+'|'+c[1]+(c[2]||'')+(c[3]||''), fenster=async(a,b,combos)=>{ for (const c of cfg) if (combos.includes(kk(c))){ await pause(); if (me!==turn) return false; doCfg(c,'normal',a,0,false,0,b); if ((c[0]==='scooter'||c[1]==='scooter')&&!c[3]&&c[0]!==c[1]) doCfg(c,'normal',a,0,true,0,b); } return true; };
+  /* Andere Wege: die Hauptlinien der Reihe nach sperren und schauen, was dann am besten ist. Je Weg eine Fahrt zwischen a und b */
+  const andere=async(rows,a,b,spaet)=>{ const cs=cfg.filter(c=>['walk|walk','walk|scooter','scooter|walk'].includes(kk(c))), c0=j=>j.pen+(j.arr-j.dep)/60, lang=j=>{ const l=j.legs.filter(l=>l.t==='pt').sort((x,y)=>(y.arr-y.dep)-(x.arr-x.dep))[0]; return gruppe(l.line,l.kind); };
+    if (!rows.length) return []; const bahn=rows.filter(j=>!j.rides).sort((x,y)=>c0(x)-c0(y))[0]||rows[0], weg=new Set(), seen=new Set(); let j=bahn;
+    const suche=async B=>{ ban=B; seen.clear(); for (const id of ALT.keys()) seen.add(id); for (const c of cs){ await pause(); if (me!==turn) break; doCfg(c,'normal',a,0,false,0,Math.min(b,a+1500)); } ban=null; return [...ALT.values()].filter(j=>!seen.has(j.id)).sort((x,y)=>c0(x)-c0(y))[0]; };
+    for (let i=0;i<3&&j;i++){ weg.add(lang(j)); j=await suche(new Set(weg)); }
+    for (const l of bahn.legs) if (l.t==='pt'&&gruppe(l.line,l.kind)!==lang(bahn)) await suche(new Set([gruppe(l.line,l.kind)]));
+    return wege([...ALT.values(),...J.values()].filter(j=>j.dep>=a-1&&j.dep<=b+1&&(!req.arriveBy||j.arr<=req.time)),rows,direkt(req.arriveBy?null:t0),spaet); };
   if (req.page){ // nächste Seite: nur Fahrten vor req.page.vor oder nach req.page.nach
     const q=req.page, d=q.nach!==undefined; let a=d?q.nach+30:q.vor-1500, b=d?q.nach+1500:q.vor+600, out=[]; for (let i=0;i<5;i++){ if (!await fenster(a,b+(d?600:0),q.combos)) return {rows:[],stale:true}; out=fahrten([...J.values(),...direkt(a)],o).filter(j=>!q.known.includes(j.id)).filter(j=>d?j.dep>q.nach+29:j.dep<q.vor-29); if (out.length>=4) break; base.length=0; if (d) a=b,b+=1800*(i+1); else b=a,a-=1800*(i+1); }
-    out=d?schnitt(out,6):schnitt(out,6,true); for (const j of out) if (j.risk) planB(T,o,j,j.cfg,reachMin(Z,j.cfg[1])); return {rows:out,approx:T.approx,ms:Date.now()-t00,runs}; }
+    out=d?schnitt(out,6):schnitt(out,6,true); if (out.length) out=[...out,...(await andere(out,out[0].dep,out[out.length-1].dep,!d)).filter(j=>!q.known.includes(j.id))].sort((x,y)=>x.dep-y.dep||x.arr-y.arr); for (const j of out) if (j.risk) planB(T,o,j,j.cfg,reachMin(Z,j.cfg[1])); return {rows:einmal(out),approx:T.approx,ms:Date.now()-t00,runs}; }
   if (req.arriveBy){ // Dauer schätzen, dann davor starten
     const keep=t0; w0=t0-5400; doCfg(cfg[0],'normal',w0,1); let d=5400; for (const j of J.values()) d=Math.min(d,j.arr-j.dep); J.clear(); base.length=0; est=d; w0=keep-d-1500; }
   for (const c of cfg){ await pause(); if (me!==turn) return {list:[],stale:true}; const x=c[0]!==c[1]&&c[0]!=='walk'&&c[1]!=='walk', it=c[3]||x?1:!o.modes.length?6:req.arriveBy?4:3; const lo=doCfg(c,'normal',w0,it+(x&&req.arriveBy?1:0)); if ((c[0]==='scooter'||c[0]==='share')&&!c[3]) doCfg(c,'normal',w0,req.arriveBy?2:1,true); if (o.sprint&&!c[3]&&!x) doCfg(c,'sprint',lo||w0,Math.min(2,it),false,lo&&lo+720); }
@@ -287,8 +296,13 @@ async function search(req){
   const combos=[kk(cfg[0])]; for (const j of list) if (j.cfg&&j.legs.some(l=>l.t==='pt')&&combos.length<5&&!combos.includes(kk(j.cfg))) combos.push(kk(j.cfg));
   const pts=list.filter(j=>j.cfg&&j.legs.some(l=>l.t==='pt')), z=req.arriveBy?(pts.length?Math.max(...pts.map(j=>j.dep)):req.time):(pts.length?Math.min(...pts.map(j=>j.dep)):t0); let rows=[];
   if (!await fenster(req.arriveBy?z-1500:t0,req.arriveBy?req.time:Math.max(z,t0)+1800,combos)) return {list:[],stale:true};
-  rows=schnitt(fahrten([...J.values(),...direkt(req.arriveBy?null:t0)].filter(j=>req.arriveBy?j.arr<=req.time:j.dep>=t0-1),o),7,req.arriveBy);
+  const alle=fahrten([...J.values(),...direkt(req.arriveBy?null:t0)].filter(j=>req.arriveBy?j.arr<=req.time:j.dep>=t0-1),o); rows=schnitt(alle,7,req.arriveBy);
+  if (rows.length){ const von=rows[0].dep, bis=rows[rows.length-1].dep, X=await andere(rows,req.arriveBy?von-900:t0,req.arriveBy?req.time:bis,req.arriveBy), v=Math.min(von,...X.map(j=>j.dep)), w=Math.max(bis,...X.map(j=>j.dep)); if (me!==turn) return {list:[],stale:true};
+    rows=[...alle.filter(j=>j.dep>=v-1&&j.dep<=w+1),...X].sort((x,y)=>x.dep-y.dep||x.arr-y.arr); }
   for (const j of rows) if (j.risk&&!list.includes(j)) planB(T,o,j,j.cfg,reachMin(Z,j.cfg[1]));
+  rows=einmal(rows);
+  if (list.length&&(o.goal==='fast'||o.goal==='stroll')){ const A=[...list,...rows].filter(j=>j.risk<2||j===list[0]), z=j=>req.arriveBy?-j.dep:j.arr, f=Math.min(...A.map(z)); let b=list[0]; for (const j of A) if (o.goal==='fast'?z(j)<z(b)-30:z(j)<=f+1200&&(j.walk>b.walk||z(b)>f+1200)) b=j; if (b!==list[0]){ const i=list.indexOf(b); if (i>=0) list.splice(i,1); else if (std) b.save=Math.round((req.arriveBy?b.dep-std.dep:std.arr-b.arr)/60); list.unshift(b); } }
+  for (const j of list) j.weg=wegKey(j);
   return {rows,combos,list,std:std?{dep:std.dep,arr:std.arr,id:std.id}:null,approx:T.approx,expired:N.expired,to:N.to_,ms:Date.now()-t00,runs,cand:L.length};
 }
 const rev=p=>{const r=[];for(let i=p.length-2;i>=0;i-=2)r.push(p[i],p[i+1]);return r;};
@@ -375,6 +389,26 @@ function fahrten(L,o){
   const G=new Map(); for (const x of X.filter(x=>x.m.size).sort((a,b)=>a.c-b.c)){ x.j.oder=[]; const h=G.get(x.pt); if (h){ h.j.oder.push([[...new Set(x.j.legs.filter(l=>l.t==='ride').map(l=>l.prov))].join(' + '),x.j.dep,x.j.arr]); x.weg=true; } else G.set(x.pt,x); } X=X.filter(x=>!x.weg);
   if (!X.length) return []; const best=Math.min(...X.map(x=>x.c)), bahn=Math.min(...X.filter(x=>!x.m.size).map(x=>x.c),INF);
   return X.filter(x=>x.m.size?x.c<=best+15:x.c<=bahn+12).map(x=>x.j).sort((a,b)=>a.dep-b.dep||a.arr-b.arr);
+}
+/* Kurz in eine Bahn und dann doch ins Fahrzeug: raus, wenn es denselben Weg ohne den Schlenker gibt */
+function schlicht(R){
+  const W=new Map(); for (const j of R){ const p=j.legs.filter(l=>l.t==='pt'), v=j.legs.filter(l=>l.t==='ride'), x={g:p.map(l=>gruppe(l.line,l.kind)),v:v.length,n:p.length+v.length,roll:v.some(l=>l.mode==='scooter')?v.reduce((a,l)=>a+l.ride,0):0,leicht:v.some(l=>l.mode==='scooter'),bahn:p.reduce((a,l)=>a+l.arr-l.dep,0),c:j.pen+(j.arr-j.dep)/60}, o=W.get(j.weg); if (!o||x.c<o.c) W.set(j.weg,x); }
+  const A=[...W.values()], weg=x=>x.v&&(x.g.length>1&&x.bahn<360||A.some(k=>k!==x&&k.v&&k.n<x.n&&k.g.every(g=>x.g.includes(g))&&k.c<=x.c+3&&!(x.leicht&&k.leicht&&k.roll-x.roll>=300)));
+  return R.filter(j=>!weg(W.get(j.weg)));
+}
+const einmal=R=>{ R=[...new Map(R.map(j=>[j.id,j])).values()]; for (const j of R) j.weg=wegKey(j); R=schlicht(R); return R.filter((j,i)=>!R.some((k,n)=>k!==j&&k.weg===j.weg&&Math.abs(k.dep-j.dep)<=75&&(k.pen+k.arr/60<j.pen+j.arr/60-.01||Math.abs(k.pen+k.arr/60-j.pen-j.arr/60)<=.01&&n<i))); }; // derselbe Weg in derselben Minute
+const wegKey=j=>j.legs.filter(l=>l.t==='pt'||l.t==='ride').map(l=>l.t==='pt'?gruppe(l.line,l.kind):l.mode).join('>');
+/* Wege, die in rows noch fehlen: höchstens vier, mit allen Abfahrten, nicht bloß ein bekannter Weg mit einem Schlenker mehr */
+function wege(L,rows,D,spaet){
+  const info=j=>{ const p=j.legs.filter(l=>l.t==='pt'), m=[...new Set(j.legs.filter(l=>l.t==='ride').map(l=>l.mode))].sort(), g=p.map(l=>gruppe(l.line,l.kind)); return {j,m,g,key:wegKey(j),c:j.pen+(j.arr-j.dep)/60,n:p.length+j.rides,roll:j.legs.reduce((a,l)=>a+(l.t==='ride'?l.ride:0),0)}; };
+  const R=rows.map(info), best=Math.min(...R.map(x=>x.c)), bahn=Math.min(...R.filter(x=>!x.m.length).map(x=>x.c),best+15), motor=x=>x.m.includes('car')||x.m.includes('moped'), klein=Math.min(...R.filter(x=>!motor(x)).map(x=>x.c),best+15), dd=D.map(info), da=[...R], out=[];
+  const X=L.filter(j=>j.risk<2&&j.legs.some(l=>l.t==='pt')).map(info).filter(x=>x.c<=(!x.m.length?bahn+15:motor(x)?best+14:klein+18)&&!dd.some(d=>d.m.every(m=>x.m.includes(m))&&d.j.arr-d.j.dep<=x.j.arr-x.j.dep+60&&d.c<=x.c+3)).sort((a,b)=>Math.round(a.c-b.c)||(spaet?b.j.dep-a.j.dep:a.j.dep-b.j.dep));
+  const leicht=x=>x.m.includes('scooter'), p6=x=>x.g.length>1&&x.j.legs.reduce((a,l)=>a+(l.t==='pt'?l.arr-l.dep:0),0)<360;
+  for (const x of X){ if (out.length>=4) break;
+    if (x.m.length&&p6(x)||da.some(k=>k.key===x.key||k.m.length&&x.m.length&&x.n>k.n&&k.g.every(g=>x.g.includes(g))&&!(leicht(x)&&leicht(k)&&k.roll-x.roll>=300)||k.m.length&&x.m.length&&k.g.join()===x.g.join()||k.m.every(m=>x.m.includes(m))&&k.g.every(g=>x.g.includes(g))&&(x.n>k.n+1||k.roll-x.roll<300&&k.j.walk-x.j.walk<5)||x.m.length&&x.m.join()===k.m.join()&&x.g[0]===k.g[0]&&x.n>=k.n&&k.c<=x.c&&k.roll-x.roll<300)) continue;
+    da.push(x); out.push(x); }
+  // je Weg jede Abfahrt, die nicht von einer späteren desselben Wegs eingeholt wird
+  return out.flatMap(w=>{ const A=X.filter(x=>x.key===w.key&&x.c<=w.c+6); return A.filter(x=>!A.some(y=>y!==x&&(y.j.dep>=x.j.dep-45&&y.j.arr<=x.j.arr+45&&(y.c<x.c||y.c===x.c&&y.j.id<x.j.id)))).map(x=>{x.j.alt=true;return x.j;}); });
 }
 const schnitt=(R,n,hinten)=>{ if (R.length<=n) return R; if (hinten){ let i=R.length-n; while (i>0&&R[i].dep-R[i-1].dep<30) i--; return R.slice(i); } while (n<R.length&&R[n].dep-R[n-1].dep<30) n++; return R.slice(0,n); };
 function planB(T,o,j,C,E){ // Was passiert, wenn der knappe Anschluss weg ist?

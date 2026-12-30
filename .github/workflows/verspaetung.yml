@@ -1,0 +1,22 @@
+name: Echte Verspätungen sammeln
+on: { schedule: [{ cron: '41 * * * *' }], workflow_dispatch: {} }
+permissions: { contents: write }
+concurrency: verspaetung
+jobs:
+  sammeln:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -q gtfs-realtime-bindings tzdata
+      # Die Statistik liegt allein im Zweig „daten“, immer nur als ein einziger Stand
+      - run: |
+          set -e
+          if git ls-remote --exit-code origin refs/heads/daten >/dev/null; then git fetch -q --depth 1 origin daten; git show FETCH_HEAD:verspaetung.json > stand.json; else cp web/data/verspaetung.json stand.json; fi
+          curl -sSLf -o linien.json "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/data/linien.json" || cp web/data/linien.json linien.json
+          cp stand.json vorher.json; python build/puenktlich.py linien.json stand.json
+          if cmp -s stand.json vorher.json; then echo 'nichts Neues'; exit 0; fi
+          mkdir neu; cp stand.json neu/verspaetung.json; B=$(git hash-object -w neu/verspaetung.json); T=$(printf '100644 blob %s\tverspaetung.json\n' "$B" | git mktree)
+          C=$(git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit-tree "$T" -m 'Verspätungen bis jetzt'); git push -q -f origin "$C:refs/heads/daten"

@@ -7,3 +7,4 @@ if [ ! -f "$2/graph.pkl" ]; then
   "$PY" build/build_places.py "$2/ov" web/data "$2/graph.pkl"; "$PY" build/build_platforms.py "$2/ov" build/bahnsteige.json
 fi
 "$PY" build/build_net.py "$1" web/data "$2/graph.pkl"
+"$PY" build/linien.py "$1" web/data/linien.json

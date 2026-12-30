@@ -17,6 +17,7 @@ jobs:
           mkdir -p work gtfs
           curl -sSLf -o gtfs.zip https://www.vbb.de/vbbgtfs && unzip -q gtfs.zip -d gtfs
           sh build/build.sh "$PWD/gtfs" "$PWD/work"
+          if git ls-remote --exit-code origin refs/heads/daten >/dev/null; then git fetch -q --depth 1 origin daten && git show FETCH_HEAD:verspaetung.json > web/data/verspaetung.json; fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: { path: web }

@@ -89,3 +89,4 @@ body:not(.leer) .top{display:none}body:not(.leer) .kopf{margin-left:-12px}body:n
 #ab{margin:14px max(16px,calc(50vw - 340px)) 0;background:var(--p);border-radius:14px;padding:12px 14px;font-size:15px}#ab .btns{margin-top:8px}#ab .btn{background:var(--bg);color:var(--ink);min-height:44px;font-size:15px}
 .ch{font-size:14px;padding-top:4px;color:var(--mut)}.ch b{display:inline-block;padding:1px 8px;border-radius:8px;color:var(--bg);margin-right:4px;background:var(--ok)}.ch.mittel b{background:light-dark(#8f5400,#ffb84d)}.ch.schlecht b{background:var(--red)}.ch.gut:not(:has(b)){color:var(--ok)}.ch.schlecht:not(:has(b)){color:var(--red)}.leg .ch{font-size:15px;font-weight:600;padding:0 0 6px}
 @media(max-width:350px){#ziel .z{gap:3px}#ziel button{font-size:12px;padding:0 3px}}
+.los{font-size:15px;padding-top:4px}.los b{color:var(--ok)}
